@@ -1,7 +1,7 @@
 {
   "name": "agy-cost",
   "version": "1.2.0",
-  "description": "Read-only local Antigravity CLI & Desktop usage/cost tracker with agy-powertools parity and team quota sync",
+  "description": "Read-only local Antigravity CLI & Desktop usage/cost tracker with refresh-time cycles, official manual reset tracking, MCP App UI plugin, and team quota sync",
   "license": "MIT",
   "type": "module",
   "repository": {
@@ -16,6 +16,8 @@
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "check": "node ./check.mjs"
+    "check": "node --no-warnings=ExperimentalWarning ./check.mjs",
+    "query": "node --no-warnings=ExperimentalWarning ./interactive.mjs",
+    "install-plugin": "node ./install-plugin.mjs"
   }
 }

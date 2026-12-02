@@ -1,0 +1,12 @@
+{
+  "name": "agy-cost",
+  "displayName": "Agy Cost 费用对账",
+  "version": "1.2.0",
+  "description": "Read-only Antigravity Desktop and CLI usage & cost tracker using the exact agy-cost / agy-powertools standard pricing engine, anchored to real quota refresh times with official manual reset tracking and two-person bill splitting.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开费用对账面板查看本轮周刷新与分池用量",
+    "查询本轮 5h 刷新或今天 14:00 到 17:00 的桌面端花费",
+    "按本轮刷新周期等效美元金额帮我算两人账单分摊"
+  ]
+}

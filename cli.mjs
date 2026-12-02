@@ -32,6 +32,11 @@ import {
   syncConfigPath
 } from './lib/sync-config.mjs';
 import { DEFAULT_GITHUB_REPO, runSelfUpdate } from './lib/updater.mjs';
+import { installAntigravityPlugin } from './install-plugin.mjs';
+import {
+  defaultPluginDataDir,
+  resolveRefreshCycle
+} from './lib/cycle-state.mjs';
 import {
   buildUploadReport,
   runUploadDaemon,
@@ -74,13 +79,17 @@ const HELP_TEXT = `agy-cost v${CLI_VERSION} — Antigravity CLI & Desktop 用量
 默认行为（不传时间参数）:
   同时显示「最近 5 小时」与「今天 00:00 至今」两段汇总及今日模型明细
 
-时间范围选项（本地时区）:
-  --5h                   最近 5 小时
+时间范围选项（本地时区，周/5h 刷新统计均按真实刷新时间与官方重置起算）:
+  --cycle, --weekly-quota 本轮周刷新周期（按分池刷新时间与官方手动重置起算，不按周一起算）
+  --5h-cycle             本轮 5h 刷新周期（按 5h 刷新时间与官方手动重置起算）
+  --prev-cycle           上一刷新周期（若本轮发生官方手动重置，自动显示重置前分段）
+  --reset-at <时间>      临时指定官方手动重置时间（例: "12-03 10:00"，配合 --cycle 使用）
+  --5h                   最近 5 小时（滚动）
   --24h                  最近 24 小时
   --today                今天 00:00 至今
   --yesterday            昨天 00:00 至今日 00:00
-  --7d                   最近 7 天
-  --week                 本周一 00:00 至今
+  --7d                   最近 7 天（滚动）
+  --week                 自然周（周一 00:00 至今，仅兼容旧用法）
   --month                本月 1 日 00:00 至今
   --all                  全部历史记录
   --from <时间>          起始时间，例: "14:00"、"12-02 14:00"、"2026-12-02 14:00"
@@ -119,24 +128,28 @@ const HELP_TEXT = `agy-cost v${CLI_VERSION} — Antigravity CLI & Desktop 用量
   --uninstall-schedule   卸载系统后台定时上报
   --schedule-status      查看本地上报配置、最近上传状态与系统定时任务状态
 
-更新与信息:
+更新与桌面插件:
+  --install-plugin       安装或同步 Antigravity 桌面端 UI 插件 (~/.gemini/config/plugins/agy-cost)
   --update               从 GitHub (${DEFAULT_GITHUB_REPO}) 拉取最新版本（保护本地未提交改动与配置）
   --json                 输出 JSON
   -V, --version          显示版本号
   -h, --help             显示帮助
 `;
 
-export function parseCliArgs(argv) {
+export function parseCliArgs(argv, env = null) {
+  const envDefault = String(env?.AGY_COST_DEFAULT_SOURCE || '').trim().toLowerCase();
+  const initialSource = ['cli', 'desktop', 'both'].includes(envDefault) ? envDefault : 'cli';
   const opts = {
     preset: '',
     from: '',
     to: '',
+    resetAt: '',
     hudPath: '',
     start5hMs: null,
     startWeekMs: null,
     poolsSpec: '',
     sessions: false,
-    source: 'cli',
+    source: initialSource,
     sourceExplicit: false,
     pricingMode: 'standard',
     pricingExplicit: false,
@@ -152,6 +165,7 @@ export function parseCliArgs(argv) {
     installSchedule: false,
     uninstallSchedule: false,
     scheduleStatus: false,
+    installPlugin: false,
     update: false,
     serverUrl: '',
     protocol: '',
@@ -219,8 +233,20 @@ export function parseCliArgs(argv) {
       opts.uninstallSchedule = true;
     } else if (arg === '--schedule-status') {
       opts.scheduleStatus = true;
+    } else if (arg === '--install-plugin') {
+      opts.installPlugin = true;
     } else if (arg === '--update') {
       opts.update = true;
+    } else if (arg === '--cycle' || arg === '--weekly-quota') {
+      opts.preset = 'cycle';
+    } else if (arg === '--5h-cycle') {
+      opts.preset = 'cycle5h';
+    } else if (arg === '--prev-cycle') {
+      opts.preset = 'prev_cycle';
+    } else if (arg === '--reset-at' && i + 1 < argv.length) {
+      opts.resetAt = argv[++i];
+    } else if (arg.startsWith('--reset-at=')) {
+      opts.resetAt = arg.slice(11);
     } else if (['--5h', '--24h', '--today', '--yesterday', '--7d', '--week', '--month', '--all'].includes(arg)) {
       opts.preset = arg.slice(2);
     } else if (arg === '--hud' && i + 1 < argv.length) {
@@ -547,7 +573,7 @@ async function handleSetupUpload(opts, configOptions) {
 }
 
 export async function main(argv = process.argv.slice(2), { home = homedir(), env = process.env, platform = process.platform, nowMs = Date.now() } = {}) {
-  const opts = parseCliArgs(argv);
+  const opts = parseCliArgs(argv, env);
   if (opts.version) {
     console.log(`agy-cost v${CLI_VERSION}`);
     return;
@@ -559,8 +585,26 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
 
   const configOptions = { home, env, platform };
 
+  if (opts.installPlugin) {
+    const res = installAntigravityPlugin({ rootDir: ROOT_DIR, home });
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(`已安装 / 同步 Antigravity 桌面端插件 -> ${res.destDir}`);
+      console.log('打开方式: Antigravity 左侧栏「费用对账」或右侧面板「+ -> 费用对账」。');
+    }
+    return res;
+  }
+
   if (opts.update) {
     const res = await runSelfUpdate({ rootDir: ROOT_DIR });
+    const installedPluginDir = join(home, '.gemini', 'config', 'plugins', 'agy-cost');
+    if (res.status === 'updated' && existsSync(installedPluginDir) && existsSync(join(ROOT_DIR, 'plugin', 'plugin.json'))) {
+      try {
+        installAntigravityPlugin({ rootDir: ROOT_DIR, home });
+        res.pluginSynced = true;
+      } catch {}
+    }
     if (opts.json) {
       console.log(JSON.stringify(res, null, 2));
     } else if (res.status === 'up-to-date') {
@@ -568,6 +612,7 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
     } else if (res.status === 'updated') {
       console.log(`更新成功 (${res.mode}): ${res.from} -> ${res.to}`);
       for (const line of res.changes || []) console.log(`  ${line}`);
+      if (res.pluginSynced) console.log(`已自动同步更新 Antigravity 桌面插件 -> ${installedPluginDir}`);
       if (res.note) console.log(res.note);
     } else {
       console.log(res.message);
@@ -657,15 +702,22 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   }
 
   const cacheDir = resolveCacheDir(configOptions);
-  const desktopFxDir = join(resolveTargets('desktop', { home, env })[0].dir, 'plugin_data', 'agy-powertools');
+  const desktopRootDir = resolveTargets('desktop', { home, env })[0].dir;
+  const pluginDataDir = defaultPluginDataDir(desktopRootDir, home);
+  const desktopFxDir = join(desktopRootDir, 'plugin_data', 'agy-powertools');
   const pricingStore = createPricingStore(cacheDir, { home, env });
+  const pricingPluginStore = createPricingStore(pluginDataDir, { home, env });
   const pricingDesktopStore = createPricingStore(desktopFxDir, { home, env });
   let pricingData = pricingStore.get();
   if (opts.refreshPricing) {
     pricingData = await pricingStore.refresh();
   } else if (pricingData.status !== 'live') {
-    const deskPricing = pricingDesktopStore.get();
-    if (deskPricing.status === 'live') pricingData = deskPricing;
+    const pluginPricing = pricingPluginStore.get();
+    if (pluginPricing.status === 'live') pricingData = pluginPricing;
+    else {
+      const deskPricing = pricingDesktopStore.get();
+      if (deskPricing.status === 'live') pricingData = deskPricing;
+    }
   }
   const rates = pricingData.rates;
 
@@ -766,11 +818,16 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   }
 
   const fxStoreLocal = createExchangeRateStore(cacheDir, { home, env });
+  const fxStorePlugin = createExchangeRateStore(pluginDataDir, { home, env });
   const fxStoreDesktop = createExchangeRateStore(desktopFxDir, { home, env });
   let cnyEntry = fxStoreLocal.get('CNY');
   if (cnyEntry.source === 'fallback') {
-    const desk = fxStoreDesktop.get('CNY');
-    if (desk.source !== 'fallback') cnyEntry = desk;
+    const plug = fxStorePlugin.get('CNY');
+    if (plug.source !== 'fallback') cnyEntry = plug;
+    else {
+      const desk = fxStoreDesktop.get('CNY');
+      if (desk.source !== 'fallback') cnyEntry = desk;
+    }
   }
   if (opts.refreshFx) {
     cnyEntry = await fxStoreLocal.refresh({ force: true, currency: 'CNY' });
@@ -778,6 +835,8 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   const cnyRate = Number.isFinite(cnyEntry?.rate) ? cnyEntry.rate : DEFAULT_CNY_RATE;
 
   const targets = resolveTargets(opts.source, { home, env });
+  const desktopDir = desktopRootDir;
+  const adHocResetMs = opts.resetAt ? parseTimeBound(opts.resetAt, { nowMs, isEnd: false }) : null;
 
   if (opts.hudPath) {
     const s5h = Number.isFinite(opts.start5hMs) ? opts.start5hMs : (nowMs - 5 * 3600_000);
@@ -857,23 +916,80 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   const hasExplicitRange = Boolean(opts.preset || opts.from || opts.to);
 
   if (!hasExplicitRange) {
-    const win5h = resolveWindow('5h', { nowMs });
+    const cycle5h = resolveRefreshCycle('5h', desktopDir, pluginDataDir, nowMs, null, {
+      adHocResetMs,
+      persistCache: false,
+      env
+    });
     const winToday = resolveWindow('today', { nowMs });
-    const minTs = Math.min(win5h.startMs, winToday.startMs);
+    const minTs = Math.min(cycle5h.startMs, winToday.startMs);
     const { events, summaryMeta, scanStats } = collectUsageEvents(targets, {
       minTimestampMs: minTs,
       maxTimestampMs: nowMs
     });
-    const sum5h = summarizeWindow(events, win5h.startMs, win5h.endMs, rates, { pricingMode: opts.pricingMode, summaryMeta });
+    const sum5h = summarizeWindow(events, cycle5h.startMs, nowMs, rates, {
+      pricingMode: opts.pricingMode,
+      summaryMeta,
+      timeField: cycle5h.hasAnchor ? 'billedAt' : 'timestampMs',
+      poolStarts: cycle5h.poolStarts,
+      windowKind: '5h',
+      hasArgonPool: cycle5h.hasArgonPool
+    });
     const sumToday = summarizeWindow(events, winToday.startMs, winToday.endMs, rates, { pricingMode: opts.pricingMode, summaryMeta });
 
     if (opts.json) {
-      console.log(JSON.stringify({ cnyRate, fxSource: cnyEntry.source, scanStats, last5h: sum5h, today: sumToday }, null, 2));
+      console.log(JSON.stringify({ source: opts.source, cnyRate, fxSource: cnyEntry.source, cycle5hSource: cycle5h.sourceDesc, scanStats, last5h: sum5h, today: sumToday }, null, 2));
       return;
     }
 
-    printSummaryBlock('最近 5 小时', sum5h, cnyRate, { showModels: sum5h.requests > 0, showSessions: false, showSources: opts.source === 'both' });
+    const title5h = cycle5h.hasAnchor ? `本轮 5h 刷新 (${cycle5h.sourceDesc})` : '最近 5 小时';
+    printSummaryBlock(title5h, sum5h, cnyRate, { showModels: sum5h.requests > 0, showSessions: false, showSources: opts.source === 'both' });
     printSummaryBlock('今天总计', sumToday, cnyRate, { showModels: true, showSessions: opts.sessions, showSources: opts.source === 'both' });
+    console.log(`\n扫描数据库: ${scanStats.scannedDbs}/${scanStats.totalDbs} (跳过更早冷库 ${scanStats.skippedColdDbs}) | 汇率: ${cnyRate} (${cnyEntry.source}) | 计价: ${opts.pricingMode}`);
+    return;
+  }
+
+  if ((opts.preset === 'cycle' || opts.preset === 'cycle5h' || opts.preset === 'prev_cycle') && !opts.from && !opts.to) {
+    const wk = opts.preset === 'cycle5h' ? '5h' : 'weekly';
+    const cycle = resolveRefreshCycle(wk, desktopDir, pluginDataDir, nowMs, null, {
+      adHocResetMs,
+      persistCache: false,
+      env
+    });
+    const isPrev = opts.preset === 'prev_cycle';
+    const rangeStart = isPrev ? cycle.prevWindow.startMs : cycle.startMs;
+    const rangeEnd = isPrev ? cycle.prevWindow.endMs : nowMs;
+    const label = opts.preset === 'cycle5h'
+      ? (cycle.hasAnchor ? '本轮 5h 刷新用量' : '最近 5 小时')
+      : isPrev
+        ? (cycle.activeResets.length > 0 ? '官方重置前本轮用量（上一分段）' : '上一周刷新周期用量')
+        : '本轮周刷新用量';
+
+    const { events, summaryMeta, scanStats } = collectUsageEvents(targets, {
+      minTimestampMs: Math.max(0, rangeStart),
+      maxTimestampMs: rangeEnd
+    });
+    const summary = summarizeWindow(events, rangeStart, rangeEnd, rates, {
+      pricingMode: opts.pricingMode,
+      summaryMeta,
+      timeField: cycle.hasAnchor ? 'billedAt' : 'timestampMs',
+      poolStarts: isPrev ? null : cycle.poolStarts,
+      poolRanges: isPrev ? cycle.prevWindow.poolRanges : null,
+      windowKind: wk,
+      hasArgonPool: cycle.hasArgonPool
+    });
+
+    const cycleDesc = isPrev
+      ? `${cycle.prevWindow.reason || '上一刷新周期'} (${cycle.sourceDesc})`
+      : cycle.sourceDesc;
+
+    if (opts.json) {
+      console.log(JSON.stringify({ label, source: opts.source, cycleSource: cycleDesc, cnyRate, fxSource: cnyEntry.source, scanStats, summary }, null, 2));
+      return;
+    }
+
+    console.log(`刷新周期来源: ${cycleDesc}`);
+    printSummaryBlock(label, summary, cnyRate, { showModels: true, showSessions: opts.sessions, showSources: opts.source === 'both' });
     console.log(`\n扫描数据库: ${scanStats.scannedDbs}/${scanStats.totalDbs} (跳过更早冷库 ${scanStats.skippedColdDbs}) | 汇率: ${cnyRate} (${cnyEntry.source}) | 计价: ${opts.pricingMode}`);
     return;
   }
@@ -886,7 +1002,7 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   const summary = summarizeWindow(events, win.startMs, win.endMs, rates, { pricingMode: opts.pricingMode, summaryMeta });
 
   if (opts.json) {
-    console.log(JSON.stringify({ label: win.label, cnyRate, fxSource: cnyEntry.source, scanStats, summary }, null, 2));
+    console.log(JSON.stringify({ label: win.label, source: opts.source, cnyRate, fxSource: cnyEntry.source, scanStats, summary }, null, 2));
     return;
   }
 
@@ -897,7 +1013,9 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
 const isEntrypoint = (() => {
   if (!process.argv[1]) return false;
   try {
-    return resolve(realpathSync(process.argv[1])) === resolve(fileURLToPath(import.meta.url));
+    const a = resolve(realpathSync(process.argv[1]));
+    const b = resolve(fileURLToPath(import.meta.url));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
   } catch {
     return false;
   }

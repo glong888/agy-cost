@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -145,4 +145,47 @@ test('summarizeWindow matches Powertools standard rates and billedAt pool clippi
   });
   assert.equal(pooled.requests, 1);
   assert.equal(pooled.costUsd, 3);
+});
+
+test('parseCliArgs supports refresh-cycle, official reset, install-plugin, and AGY_COST_DEFAULT_SOURCE', () => {
+  const cyc = parseCliArgs(['--cycle', '--reset-at', '2026-12-02 15:00', '--desktop']);
+  assert.equal(cyc.preset, 'cycle');
+  assert.equal(cyc.resetAt, '2026-12-02 15:00');
+  assert.equal(cyc.source, 'desktop');
+
+  const c5 = parseCliArgs(['--5h-cycle']);
+  assert.equal(c5.preset, 'cycle5h');
+
+  const prev = parseCliArgs(['--prev-cycle']);
+  assert.equal(prev.preset, 'prev_cycle');
+
+  const inst = parseCliArgs(['--install-plugin']);
+  assert.equal(inst.installPlugin, true);
+
+  const deskEnv = parseCliArgs([], { AGY_COST_DEFAULT_SOURCE: 'desktop' });
+  assert.equal(deskEnv.source, 'desktop');
+});
+
+test('main runs --cycle --json and default 5h/today --json end-to-end without reference errors', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-cost-cli-e2e-'));
+  const desktopDir = join(root, '.gemini', 'antigravity');
+  mkdirSync(join(desktopDir, 'conversations'), { recursive: true });
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    await main(['--cycle', '--json', '--desktop'], { home: root, env: {} });
+    const cyc = JSON.parse(logs.join('\n'));
+    assert.equal(cyc.source, 'desktop');
+    assert.equal(cyc.summary.requests, 0);
+
+    logs.length = 0;
+    await main(['--json'], { home: root, env: { AGY_COST_DEFAULT_SOURCE: 'desktop' } });
+    const def = JSON.parse(logs.join('\n'));
+    assert.equal(def.source, 'desktop');
+    assert.equal(def.today.requests, 0);
+  } finally {
+    console.log = origLog;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

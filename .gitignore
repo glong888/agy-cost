@@ -6,6 +6,8 @@ upload-state.json
 .env.*
 cache/
 node_modules/
+plugin/src/node_modules/
+plugin/src/package-lock.json
 *.log
 *.tmp
 .DS_Store

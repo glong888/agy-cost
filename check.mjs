@@ -1,17 +1,15 @@
 #!/usr/bin/env node
 /**
- * Cross-platform read-only reconciliation helper against Antigravity Desktop + `agy-powertools`.
- * Also supports `--update` to pull the latest version from GitHub cleanly.
+ * Cross-platform read-only reconciliation helper against Antigravity Desktop + CLI.
+ * Supports refresh-time cycles, official manual resets, custom ranges, JSON output, and `--update`.
  */
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  createExchangeRateStore,
-  createPricingStore,
-  DEFAULT_CNY_RATE
-} from './lib/pricing.mjs';
+import { installAntigravityPlugin } from './install-plugin.mjs';
+import { defaultPluginDataDir, resolveRefreshCycle } from './lib/cycle-state.mjs';
+import { loadPricingAndFx } from './lib/dashboard-engine.mjs';
 import { collectSharedQuotaSnapshot } from './lib/quota-reader.mjs';
 import { runSelfUpdate } from './lib/updater.mjs';
 import {
@@ -68,7 +66,19 @@ function padRight(str, width) {
   return pad > 0 ? s + ' '.repeat(pad) : s;
 }
 
-function printSummary(title, summary, cnyRate, { showModels = true, showSources = true } = {}) {
+function truncateDisplay(str, maxWidth) {
+  let w = 0;
+  let out = '';
+  for (const ch of String(str || '')) {
+    const cw = displayWidth(ch);
+    if (w + cw > maxWidth - 1 && out) return out + '…';
+    out += ch;
+    w += cw;
+  }
+  return out;
+}
+
+function printSummary(title, summary, cnyRate, { showModels = true, showSources = true, showSessions = false } = {}) {
   const hit = summary.cacheHitPercent == null ? '-' : `${summary.cacheHitPercent.toFixed(1)}%`;
   console.log(`\n=== ${title} [${fmtLocal(summary.startMs)} ~ ${fmtLocal(summary.endMs)}] ===`);
   console.log(
@@ -93,23 +103,64 @@ function printSummary(title, summary, cnyRate, { showModels = true, showSources 
       console.log(`  - ${padRight(m.model, 28)} ${String(m.requests).padStart(5)} 次 | ${fmtTok(mTok).padStart(8)} tok | ${fmtMoney(m.costUsd, cnyRate)}`);
     }
   }
+  if (showSessions && summary.sessions?.length > 0) {
+    console.log('按会话:');
+    for (const s of summary.sessions) {
+      const sTok = s.inputTokens + s.cacheReadTokens + s.outputTokens;
+      const tag = s.isSubagent ? '[子Agent] ' : '';
+      const rawTitle = (s.title || '(无标题)').replace(/\s+/g, ' ');
+      const titleCol = truncateDisplay(`${tag}${rawTitle}`, 38);
+      console.log(
+        `  - ${s.conversationId.slice(0, 8)} ${padRight(titleCol, 38)} ${String(s.requests).padStart(4)} 次 | ${fmtTok(sTok).padStart(8)} | ${fmtMoney(s.costUsd, cnyRate)}`
+      );
+    }
+  }
 }
 
-function parseFromArg(argv) {
+function parseArgs(argv) {
+  const opts = { update: false, from: '', to: '', source: 'both', sessions: false, json: false };
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--from' && i + 1 < argv.length) return argv[i + 1];
-    if (argv[i].startsWith('--from=')) return argv[i].slice(7);
+    const arg = argv[i];
+    if (arg === '--update') opts.update = true;
+    else if (arg === '--from' && i + 1 < argv.length) opts.from = argv[++i];
+    else if (arg.startsWith('--from=')) opts.from = arg.slice(7);
+    else if (arg === '--to' && i + 1 < argv.length) opts.to = argv[++i];
+    else if (arg.startsWith('--to=')) opts.to = arg.slice(5);
+    else if (arg === '--desktop') opts.source = 'desktop';
+    else if (arg === '--cli') opts.source = 'cli';
+    else if (arg === '--both') opts.source = 'both';
+    else if (arg === '--sessions') opts.sessions = true;
+    else if (arg === '--json') opts.json = true;
+    else throw new Error(`未知参数: ${arg}（支持 --update / --from / --to / --desktop / --cli / --both / --sessions / --json）`);
   }
-  return '';
+  return opts;
 }
 
 async function main() {
-  const argv = process.argv.slice(2);
-  if (argv.includes('--update')) {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`错误: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (opts.update) {
     const res = await runSelfUpdate({ rootDir: ROOT_DIR });
     if (res.status === 'up-to-date') console.log(`已是最新版本 (${res.commit})`);
-    else if (res.status === 'updated') console.log(`更新成功 (${res.mode}): ${res.from} -> ${res.to}`);
-    else {
+    else if (res.status === 'updated') {
+      console.log(`更新成功 (${res.mode}): ${res.from} -> ${res.to}`);
+      const installedPluginDir = join(homedir(), '.gemini', 'config', 'plugins', 'agy-cost');
+      if (existsSync(installedPluginDir)) {
+        try {
+          installAntigravityPlugin({ rootDir: ROOT_DIR, home: homedir() });
+          console.log(`已同步 Antigravity 桌面端插件 -> ${installedPluginDir}`);
+        } catch (err) {
+          console.log(`提示: 自动同步插件失败 (${err?.message || err})，可手动运行 agy-cost --install-plugin`);
+        }
+      }
+    } else {
       console.log(res.message);
       process.exitCode = 2;
     }
@@ -125,100 +176,158 @@ async function main() {
 
   const nowMs = Date.now();
   const home = homedir();
-  const targets = resolveTargets('both', { home, env: process.env });
+  const targets = resolveTargets(opts.source, { home, env: process.env });
   const existingTargets = targets.filter(t => existsSync(join(t.dir, 'conversations')));
-  const desktopDir = targets.find(t => t.source === 'desktop')?.dir || join(home, '.gemini', 'antigravity');
+  const desktopDir = resolveTargets('desktop', { home, env: process.env })[0].dir;
+  const pluginDataDir = defaultPluginDataDir(desktopDir, home);
 
-  console.log('====================================================');
-  console.log('  agy-cost x agy-powertools 只读核对报告');
-  console.log('====================================================');
-  console.log(`Node 版本: ${process.version} | 平台: ${process.platform}`);
+  if (!opts.json) {
+    console.log('====================================================');
+    console.log('  agy-cost x agy-powertools 只读核对报告');
+    console.log('====================================================');
+    console.log(`Node 版本: ${process.version} | 平台: ${process.platform}`);
+  }
   if (existingTargets.length === 0) {
     console.error(`未找到对话数据库目录。预期路径:\n  - 桌面端: ${join(desktopDir, 'conversations')}`);
     process.exitCode = 1;
     return;
   }
-  console.log('数据目录:');
-  for (const t of existingTargets) {
-    console.log(`  - ${t.source === 'desktop' ? '桌面端' : 'CLI   '}: ${t.dir}`);
+  if (!opts.json) {
+    console.log('数据目录:');
+    for (const t of existingTargets) {
+      console.log(`  - ${t.source === 'desktop' ? '桌面端' : 'CLI   '}: ${t.dir}`);
+    }
   }
 
   const quota = collectSharedQuotaSnapshot({ desktopDir, home, env: process.env, nowMs });
-  const pricingStore = createPricingStore(quota.ptDir, { home, env: process.env });
-  const pricingInfo = pricingStore.get();
-  const rates = pricingInfo.rates;
-
-  const fxStore = createExchangeRateStore(quota.ptDir, { home, env: process.env });
-  const fxEntry = fxStore.get('CNY');
-  const cnyRate = Number.isFinite(fxEntry?.rate) ? fxEntry.rate : DEFAULT_CNY_RATE;
+  const pricingAndFx = loadPricingAndFx(pluginDataDir, { home, env: process.env });
+  const rates = pricingAndFx.rates;
+  const cnyRate = pricingAndFx.cnyRate;
   const ptPricingMode = quota.ptSettings?.pricingMode === 'promo' ? 'promo' : 'standard';
 
-  console.log(`Powertools 目录: ${quota.ptInstalled ? '已检测到' : '未检测到'} | 价表: ${pricingInfo.status} | 汇率: ${cnyRate} (${fxEntry.source})`);
-  if (quota.ptSettings) {
+  if (!opts.json) {
     console.log(
-      `Powertools 设置: pricingMode=${ptPricingMode}, currency=${quota.ptSettings.currency || 'USD'}, ` +
-      `overviewRange=${quota.ptSettings.overviewRange || 'weeklyQuota'}, syncEnabled=${Boolean(quota.ptSettings.syncEnabled)}`
+      `Powertools 目录: ${quota.ptInstalled ? '已检测到' : '未检测到'} | ` +
+      `价表: ${pricingAndFx.pricingStatus} | 汇率: ${cnyRate} (${pricingAndFx.fxSource})`
     );
+    if (quota.ptSettings) {
+      console.log(
+        `Powertools 设置: pricingMode=${ptPricingMode}, currency=${quota.ptSettings.currency || 'USD'}, ` +
+        `overviewRange=${quota.ptSettings.overviewRange || 'weeklyQuota'}, syncEnabled=${Boolean(quota.ptSettings.syncEnabled)}`
+      );
+    }
   }
 
-  const fromOverride = parseFromArg(argv);
-  const weeklyBuckets = quota.buckets.filter(b => b.window === 'weekly');
+  const hasCustomRange = Boolean(opts.from || opts.to);
+  let weekCycle = null;
+  let cycle5h = null;
   let weekStartMs = null;
+  let rangeEndMs = nowMs;
   let weekSourceDesc = '';
-  let activePoolStarts = new Map();
 
-  if (fromOverride) {
-    weekStartMs = parseTimeBound(fromOverride, { nowMs, isEnd: false });
-    weekSourceDesc = `命令行指定起点 (${fromOverride})`;
-  } else if (weeklyBuckets.length > 0) {
-    activePoolStarts = quota.poolStarts;
-    weekStartMs = Math.min(...weeklyBuckets.map(b => b.cycleStartMs));
-    const descParts = weeklyBuckets.map(b => {
-      const remStr = b.remainingPercent != null ? ` 剩${b.remainingPercent}%` : '';
-      const rstStr = b.resetTimeMs ? ` ~ ${fmtLocal(b.resetTimeMs)}重置` : '';
-      return `${b.pool}: ${fmtLocal(b.cycleStartMs)}${rstStr}${remStr}`;
-    });
-    weekSourceDesc = `${quota.source || 'quota'} (${descParts.join(' | ')})`;
+  if (hasCustomRange) {
+    weekStartMs = opts.from ? parseTimeBound(opts.from, { nowMs, isEnd: false }) : 0;
+    rangeEndMs = opts.to ? parseTimeBound(opts.to, { nowMs, isEnd: true }) : nowMs;
+    if (weekStartMs > rangeEndMs) {
+      console.error('错误: 起始时间不能晚于结束时间');
+      process.exitCode = 1;
+      return;
+    }
+    weekSourceDesc = `命令行指定区间 (${opts.from || '最早'} ~ ${opts.to || '现在'})`;
   } else {
-    weekStartMs = parseTimeBound(DEFAULT_FALLBACK_WEEK_START, { nowMs, isEnd: false });
-    weekSourceDesc = `默认参考周起点 (${DEFAULT_FALLBACK_WEEK_START}，可用 --from 自定义)`;
+    weekCycle = resolveRefreshCycle('weekly', desktopDir, pluginDataDir, nowMs, null, { persistCache: false, env: process.env });
+    cycle5h = resolveRefreshCycle('5h', desktopDir, pluginDataDir, nowMs, null, { persistCache: false, env: process.env });
+    if (weekCycle.hasAnchor) {
+      weekStartMs = weekCycle.startMs;
+      weekSourceDesc = weekCycle.sourceDesc;
+    } else {
+      weekStartMs = parseTimeBound(DEFAULT_FALLBACK_WEEK_START, { nowMs, isEnd: false });
+      weekSourceDesc = `默认参考周起点 (${DEFAULT_FALLBACK_WEEK_START}，可用 --from 自定义)`;
+    }
   }
 
-  const win5h = resolveWindow('5h', { nowMs });
   const winToday = resolveWindow('today', { nowMs });
-  const minTs = Math.min(weekStartMs, win5h.startMs, winToday.startMs);
+  const start5hMs = cycle5h ? cycle5h.startMs : (nowMs - 5 * 3600_000);
+  const minTs = hasCustomRange ? weekStartMs : Math.min(weekStartMs, start5hMs, winToday.startMs);
+  const maxTs = hasCustomRange ? rangeEndMs : nowMs;
 
-  const { events, scanStats } = collectUsageEvents(existingTargets, { minTimestampMs: minTs, maxTimestampMs: nowMs });
-  const hasArgonPool = activePoolStarts.has('argon');
+  const { events, summaryMeta, scanStats } = collectUsageEvents(existingTargets, { minTimestampMs: minTs, maxTimestampMs: maxTs });
+  const hasArgonPool = Boolean(weekCycle?.hasArgonPool);
 
-  const sumWeekStd = summarizeWindow(events, weekStartMs, nowMs, rates, {
+  const sumMainStd = hasCustomRange
+    ? summarizeWindow(events, weekStartMs, rangeEndMs, rates, {
+        pricingMode: 'standard',
+        summaryMeta,
+        timeField: 'timestampMs'
+      })
+    : summarizeWindow(events, weekStartMs, nowMs, rates, {
+        pricingMode: 'standard',
+        summaryMeta,
+        timeField: weekCycle?.hasAnchor ? 'billedAt' : 'timestampMs',
+        poolStarts: weekCycle?.poolStarts || null,
+        windowKind: 'weekly',
+        hasArgonPool
+      });
+
+  const sum5hStd = hasCustomRange ? null : summarizeWindow(events, start5hMs, nowMs, rates, {
     pricingMode: 'standard',
-    timeField: 'billedAt',
-    poolStarts: activePoolStarts.size > 0 ? activePoolStarts : null,
-    windowKind: 'weekly',
-    hasArgonPool
+    summaryMeta,
+    timeField: cycle5h?.hasAnchor ? 'billedAt' : 'timestampMs',
+    poolStarts: cycle5h?.poolStarts || null,
+    windowKind: '5h',
+    hasArgonPool: Boolean(cycle5h?.hasArgonPool)
   });
-  const sum5hStd = summarizeWindow(events, win5h.startMs, win5h.endMs, rates, { pricingMode: 'standard' });
-  const sumTodayStd = summarizeWindow(events, winToday.startMs, winToday.endMs, rates, { pricingMode: 'standard' });
+  const sumTodayStd = hasCustomRange ? null : summarizeWindow(events, winToday.startMs, winToday.endMs, rates, {
+    pricingMode: 'standard',
+    summaryMeta
+  });
 
-  console.log(`周周期起点来源: ${weekSourceDesc}`);
-  printSummary('本轮周限额内用量 (standard 口径)', sumWeekStd, cnyRate, { showModels: true, showSources: true });
-  if (ptPricingMode === 'promo') {
+  if (opts.json) {
+    console.log(JSON.stringify({
+      source: opts.source,
+      cnyRate,
+      fxSource: pricingAndFx.fxSource,
+      pricingStatus: pricingAndFx.pricingStatus,
+      rangeSource: weekSourceDesc,
+      activeResets: weekCycle?.activeResets || [],
+      main: sumMainStd,
+      last5h: sum5hStd,
+      today: sumTodayStd,
+      scanStats
+    }, null, 2));
+    return;
+  }
+
+  console.log(`${hasCustomRange ? '统计区间来源' : '刷新周期起点来源'}: ${weekSourceDesc}`);
+  if (weekCycle?.activeResets?.length > 0) {
+    const desc = weekCycle.activeResets.map(r => `${fmtLocal(r.atMs)} (${r.note || '官方手动重置'})`).join(' | ');
+    console.log(`生效中的官方手动重置: ${desc}`);
+  }
+  printSummary(
+    hasCustomRange ? '指定时间段用量 (standard 口径)' : '本轮周刷新用量 (standard 口径)',
+    sumMainStd,
+    cnyRate,
+    { showModels: true, showSources: true, showSessions: opts.sessions }
+  );
+  if (!hasCustomRange && ptPricingMode === 'promo') {
     const sumWeekPromo = summarizeWindow(events, weekStartMs, nowMs, rates, {
       pricingMode: 'promo',
-      timeField: 'billedAt',
-      poolStarts: activePoolStarts.size > 0 ? activePoolStarts : null,
+      timeField: weekCycle?.hasAnchor ? 'billedAt' : 'timestampMs',
+      poolStarts: weekCycle?.poolStarts || null,
       windowKind: 'weekly',
       hasArgonPool
     });
     console.log(`  [Powertools 当前设为 promo 口径对照]: ${fmtMoney(sumWeekPromo.costUsd, cnyRate)}`);
   }
 
-  printSummary('最近 5 小时 (滚动 5h)', sum5hStd, cnyRate, { showModels: sum5hStd.requests > 0, showSources: true });
-  printSummary('今天总计', sumTodayStd, cnyRate, { showModels: false, showSources: true });
+  if (!hasCustomRange) {
+    const label5h = cycle5h?.hasAnchor ? `本轮 5h 刷新 (${cycle5h.sourceDesc})` : '最近 5 小时 (滚动 5h)';
+    printSummary(label5h, sum5hStd, cnyRate, { showModels: sum5hStd.requests > 0, showSources: true });
+    printSummary('今天总计', sumTodayStd, cnyRate, { showModels: false, showSources: true });
+  }
 
   console.log(`\n扫描数据库: ${scanStats.scannedDbs}/${scanStats.totalDbs} (跳过更早冷库 ${scanStats.skippedColdDbs}, 失败 ${scanStats.failedDbs})`);
-  console.log('对账提示: 在 Powertools 左侧「概览 -> 本轮周限额内用量」看请求次数、累计 Token 与费用 ($) 直接对比即可。');
+  console.log('对账提示: 可直接与 Antigravity 插件「费用对账」或 Powertools「概览 -> 本轮周限额内用量」对比请求次数、Token 与费用 ($)。');
 }
 
 main().catch(err => {
