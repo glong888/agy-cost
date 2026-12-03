@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { join, resolve } from 'node:path';
 import {
   parseCliArgs,
   parsePoolStartsSpec,
@@ -37,13 +38,16 @@ test('parsePoolStartsSpec ignores empty slots instead of converting empty string
 });
 
 test('resolveTargets keeps Desktop and CLI distinct even when ANTIGRAVITY_APP_DATA_DIR points to antigravity-cli', () => {
-  const env = { ANTIGRAVITY_APP_DATA_DIR: '/u/alice/.gemini/antigravity-cli' };
-  assert.deepEqual(resolveTargets('desktop', { home: '/u/alice', env }), [
-    { source: 'desktop', dir: '/u/alice/.gemini/antigravity' }
+  const home = resolve('u', 'alice');
+  const cliDir = join(home, '.gemini', 'antigravity-cli');
+  const deskDir = join(home, '.gemini', 'antigravity');
+  const env = { ANTIGRAVITY_APP_DATA_DIR: cliDir };
+  assert.deepEqual(resolveTargets('desktop', { home, env }), [
+    { source: 'desktop', dir: deskDir }
   ]);
-  assert.deepEqual(resolveTargets('both', { home: '/u/alice', env }), [
-    { source: 'cli', dir: '/u/alice/.gemini/antigravity-cli' },
-    { source: 'desktop', dir: '/u/alice/.gemini/antigravity' }
+  assert.deepEqual(resolveTargets('both', { home, env }), [
+    { source: 'cli', dir: cliDir },
+    { source: 'desktop', dir: deskDir }
   ]);
 });
 
