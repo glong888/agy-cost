@@ -40,34 +40,44 @@ agy-cost --both --sessions   # 同时统计 CLI 与桌面端并拆分子会话
 agy-cost --from "12-01 14:04"
 ```
 
-## 团队定时上传配置
+## 团队定时上传配置（原生适配 AI Workbench）
 
-1. 配置上传目标（本机配置保存在用户目录，不污染仓库）：
+每位共用套餐的成员登录网站后，进入 **「账户与用量 → 共享额度」** 生成**自己的**个人上传密钥（`aiw_sq_...`，互不共用），再在本机执行以下 3 步：
+
+1. 配置上传目标（默认自动识别 AI Workbench 站点根地址并补全 `/api/shared-quota/report`，密钥输入不回显，配置保存在用户目录，不污染仓库）：
 
 ```bash
-agy-cost --setup-upload \
-  --server https://你的服务器域名/api/team-quota/antigravity \
-  --token 你的访问密钥 \
-  --member 你的名字 \
-  --source both \
-  --interval 300
+# 公网 HTTPS 域名（推荐）
+agy-cost --setup-upload --server https://你的站点域名
+
+# 或备案前使用本机 SSH 隧道
+agy-cost --setup-upload --server http://127.0.0.1:13100
 ```
 
-2. 联调预览 / 立即上报：
+2. 联调预览与首次上报：
 
 ```bash
-agy-cost --upload --dry-run   # 仅打印将上报的 JSON，不发网络请求
-agy-cost --upload             # 立即上传一次（用量无变化且未到心跳时自动跳过）
-agy-cost --upload --force     # 强制上传
+agy-cost --upload --dry-run   # 预览 15 分钟分桶与总池剩余 % JSON，不发网络请求
+agy-cost --upload             # 立即上传一次（自动回溯补传最近 8 天）
+agy-cost --upload --force     # 忽略 60 秒防连点，强制立即上传
 ```
 
-3. 开启后台定时自动上报：
+3. 开启每 5 分钟后台静默定时上报（断网或隧道关闭时自动静默跳过，连通后自动补传最近 8 天记录）：
 
 ```bash
-agy-cost --install-schedule   # Linux: systemd --user | macOS: launchd | Windows: 静默计划任务
+agy-cost --install-schedule   # Linux: systemd --user | macOS: launchd | Windows: 隐藏 PowerShell 计划任务
 agy-cost --schedule-status    # 查看配置、最近上传状态与定时器状态
 agy-cost --uninstall-schedule # 卸载定时器
 ```
+
+4. 后续从 SSH 隧道切换为公网 HTTPS 域名（保留原密钥与定时任务，无需重配）：
+
+```bash
+agy-cost --set-server https://你的新域名
+agy-cost --upload
+```
+
+> 如需对接其他自定义团队看板，可传 `--protocol generic --server https://.../api/team-quota/antigravity --member 你的名字`（详见 [docs/upload-protocol.md](docs/upload-protocol.md)）。
 
 ## GitHub 升级与多人协同推送
 

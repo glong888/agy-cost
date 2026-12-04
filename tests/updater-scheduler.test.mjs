@@ -17,7 +17,7 @@ test('buildSchedulePlan generates cross-platform headless schedule configs clean
     env: {}
   });
   assert.equal(lin.kind, 'systemd-user');
-  assert.ok(lin.files[0].content.includes('ExecStart="/usr/bin/node" "/home/u/agy-cost/cli.mjs" --upload'));
+  assert.ok(lin.files[0].content.includes('ExecStart="/usr/bin/node" "/home/u/agy-cost/cli.mjs" --upload --quiet'));
   assert.ok(lin.files[1].content.includes('OnUnitActiveSec=300s'));
 
   const mac = buildSchedulePlan({
@@ -30,6 +30,7 @@ test('buildSchedulePlan generates cross-platform headless schedule configs clean
   });
   assert.equal(mac.kind, 'launchd');
   assert.ok(mac.files[0].content.includes('<integer>300</integer>'));
+  assert.ok(mac.files[0].content.includes('<string>--quiet</string>'));
 
   const win = buildSchedulePlan({
     platform: 'win32',
@@ -41,7 +42,9 @@ test('buildSchedulePlan generates cross-platform headless schedule configs clean
   });
   assert.equal(win.kind, 'schtasks');
   assert.equal(win.minutes, 5);
-  assert.ok(win.files[0].content.includes('Wscript.Shell'));
+  assert.ok(win.ps1Path.endsWith('upload-hidden.ps1'));
+  assert.ok(win.files[0].content.startsWith('\uFEFF'));
+  assert.ok(win.files[0].content.includes('--upload --quiet'));
 });
 
 test('runSelfUpdate updates clean git clones via ff-only pull and refuses overwrite when local tree is dirty', async () => {

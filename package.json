@@ -1,6 +1,6 @@
 {
   "name": "agy-cost",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Read-only local Antigravity CLI & Desktop usage/cost tracker with agy-powertools parity and team quota sync",
   "license": "MIT",
   "type": "module",

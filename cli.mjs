@@ -20,7 +20,10 @@ import {
   uninstallUploadSchedule
 } from './lib/scheduler.mjs';
 import {
+  DEFAULT_LOOKBACK_DAYS,
   DEFAULT_UPLOAD_INTERVAL_SEC,
+  defaultDeviceIdentity,
+  detectUploadProtocol,
   maskToken,
   readSyncConfig,
   readUploadState,
@@ -30,7 +33,7 @@ import {
 } from './lib/sync-config.mjs';
 import { DEFAULT_GITHUB_REPO, runSelfUpdate } from './lib/updater.mjs';
 import {
-  buildTeamQuotaReport,
+  buildUploadReport,
   runUploadDaemon,
   uploadTeamQuotaReport
 } from './lib/uploader.mjs';
@@ -97,17 +100,22 @@ const HELP_TEXT = `agy-cost v${CLI_VERSION} — Antigravity CLI & Desktop 用量
   --pools <配置>         分模型池周期起点 (pool=s5h,sw;...)
 
 团队额度上报与定时任务:
-  --setup-upload         配置团队服务器上报参数（支持交互或配 --server/--token/--member）
-  --server <URL>         配合 --setup-upload 设置上报接口地址
-  --token <密钥>         配合 --setup-upload 设置 Bearer Token
-  --member <名称>        配合 --setup-upload 设置成员名（例如 long / partner）
-  --device <名称>        配合 --setup-upload 自定义设备名
+  --setup-upload         配置团队服务器上报参数（支持交互隐藏粘贴密钥，默认自动适配 AI Workbench）
+  --set-server <URL>     仅切换上报地址（如从 SSH 隧道切到公网 HTTPS 域名，保留原密钥与定时器）
+  --server <URL>         配合 --setup-upload 设置站点根地址或完整接口地址
+  --token <密钥>         配合 --setup-upload 设置 Bearer Token（也支持 AGY_COST_TOKEN 或 --token-stdin）
+  --token-stdin          从标准输入读取 Bearer Token（避免密钥出现在命令行历史）
+  --protocol <协议>      上报协议: ai-workbench（默认自动识别）| generic
+  --member <名称>        generic 协议下设置成员名（ai-workbench 模式由个人密钥自动绑定成员）
+  --device <名称>        配合 --setup-upload 自定义设备标识
+  --days <天数>          ai-workbench 模式回溯补传天数（默认 ${DEFAULT_LOOKBACK_DAYS} 天，范围 1~30）
   --interval <秒>        上报间隔秒数（默认 ${DEFAULT_UPLOAD_INTERVAL_SEC} 秒，范围 30~86400）
-  --upload               立即计算并上传本机团队用量快照（可配 --dry-run / --force）
+  --upload               立即计算并上传本机团队用量快照（可配 --dry-run / --force / --quiet）
   --dry-run              仅预览上传 JSON 载荷，不发起网络请求
-  --force                忽略无变化去重缓存，强制上传一次
+  --force                忽略短时去重缓存，强制上传一次
+  -q, --quiet            静默模式（定时任务断网或 SSH 隧道未开时静默跳过，退出码 0）
   --daemon               前台守护循环定时上报
-  --install-schedule     注册系统后台定时上报（systemd / launchd / Windows 计划任务）
+  --install-schedule     注册系统后台定时上报（systemd / launchd / Windows 静默计划任务）
   --uninstall-schedule   卸载系统后台定时上报
   --schedule-status      查看本地上报配置、最近上传状态与系统定时任务状态
 
@@ -135,18 +143,23 @@ export function parseCliArgs(argv) {
     refreshFx: false,
     refreshPricing: false,
     setupUpload: false,
+    setServerUrl: '',
     upload: false,
     dryRun: false,
     force: false,
+    quiet: false,
     daemon: false,
     installSchedule: false,
     uninstallSchedule: false,
     scheduleStatus: false,
     update: false,
     serverUrl: '',
+    protocol: '',
     token: '',
+    tokenStdin: false,
     member: '',
     device: '',
+    lookbackDays: null,
     intervalSec: null,
     json: false,
     version: false,
@@ -184,12 +197,20 @@ export function parseCliArgs(argv) {
       opts.sourceExplicit = true;
     } else if (arg === '--setup-upload') {
       opts.setupUpload = true;
+    } else if (arg === '--set-server' && i + 1 < argv.length) {
+      opts.setServerUrl = argv[++i].trim();
+    } else if (arg.startsWith('--set-server=')) {
+      opts.setServerUrl = arg.slice(13).trim();
     } else if (arg === '--upload') {
       opts.upload = true;
     } else if (arg === '--dry-run') {
       opts.dryRun = true;
     } else if (arg === '--force') {
       opts.force = true;
+    } else if (arg === '--quiet' || arg === '-q') {
+      opts.quiet = true;
+    } else if (arg === '--token-stdin') {
+      opts.tokenStdin = true;
     } else if (arg === '--daemon') {
       opts.daemon = true;
     } else if (arg === '--install-schedule') {
@@ -242,6 +263,10 @@ export function parseCliArgs(argv) {
       opts.serverUrl = argv[++i].trim();
     } else if (arg.startsWith('--server=')) {
       opts.serverUrl = arg.slice(9).trim();
+    } else if (arg === '--protocol' && i + 1 < argv.length) {
+      opts.protocol = argv[++i].trim().toLowerCase();
+    } else if (arg.startsWith('--protocol=')) {
+      opts.protocol = arg.slice(11).trim().toLowerCase();
     } else if (arg === '--token' && i + 1 < argv.length) {
       opts.token = argv[++i].trim();
     } else if (arg.startsWith('--token=')) {
@@ -254,6 +279,10 @@ export function parseCliArgs(argv) {
       opts.device = argv[++i].trim();
     } else if (arg.startsWith('--device=')) {
       opts.device = arg.slice(9).trim();
+    } else if (arg === '--days' && i + 1 < argv.length) {
+      opts.lookbackDays = Number(argv[++i]);
+    } else if (arg.startsWith('--days=')) {
+      opts.lookbackDays = Number(arg.slice(7));
     } else if (arg === '--interval' && i + 1 < argv.length) {
       opts.intervalSec = Number(argv[++i]);
     } else if (arg.startsWith('--interval=')) {
@@ -268,6 +297,9 @@ export function parseCliArgs(argv) {
   }
   if (opts.pricingMode !== 'promo' && opts.pricingMode !== 'standard') {
     throw new Error(`无效 --pricing 模式: ${opts.pricingMode}（仅支持 standard / promo）`);
+  }
+  if (opts.protocol && opts.protocol !== 'ai-workbench' && opts.protocol !== 'generic') {
+    throw new Error(`无效 --protocol 协议: ${opts.protocol}（仅支持 ai-workbench / generic）`);
   }
   return opts;
 }
@@ -370,48 +402,143 @@ function printSummaryBlock(title, summary, cnyRate, { showModels = true, showSes
   }
 }
 
+async function readHiddenToken(promptText) {
+  if (!process.stdin.isTTY) {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    return Buffer.concat(chunks).toString('utf8').trim();
+  }
+  process.stderr.write(promptText);
+  return new Promise((resolveToken, rejectToken) => {
+    const stdin = process.stdin;
+    let buf = '';
+    const cleanup = () => {
+      try { stdin.setRawMode(false); } catch {}
+      stdin.pause();
+      stdin.removeListener('data', onData);
+    };
+    const onData = chunk => {
+      const text = chunk.toString('utf8');
+      for (const ch of text) {
+        if (ch === '\u0003') {
+          cleanup();
+          process.stderr.write('\n');
+          rejectToken(new Error('已取消输入'));
+          return;
+        }
+        if (ch === '\r' || ch === '\n') {
+          cleanup();
+          process.stderr.write('\n');
+          resolveToken(buf.trim());
+          return;
+        }
+        if (ch === '\u007f' || ch === '\b') {
+          buf = buf.slice(0, -1);
+        } else {
+          buf += ch;
+        }
+      }
+    };
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on('data', onData);
+  });
+}
+
 async function handleSetupUpload(opts, configOptions) {
   const existing = (() => {
     try { return readSyncConfig(configOptions); } catch { return null; }
   })();
 
   let serverUrl = opts.serverUrl || existing?.serverUrl || '';
-  let token = opts.token || existing?.token || '';
+  let token = opts.token || String(configOptions.env?.AGY_COST_TOKEN || '').trim() || existing?.token || '';
   let memberName = opts.member || existing?.memberName || '';
   let deviceName = opts.device || existing?.deviceName || '';
   let source = opts.sourceExplicit ? opts.source : (existing?.source || 'both');
   let pricingMode = opts.pricingExplicit ? opts.pricingMode : (existing?.pricingMode || 'standard');
   let intervalSec = opts.intervalSec != null ? opts.intervalSec : (existing?.intervalSec ?? DEFAULT_UPLOAD_INTERVAL_SEC);
+  let lookbackDays = opts.lookbackDays != null ? opts.lookbackDays : (existing?.lookbackDays ?? DEFAULT_LOOKBACK_DAYS);
+  const explicitProtocol = opts.protocol || '';
 
-  const missingRequired = !serverUrl || !memberName;
-  if (missingRequired && process.stdin.isTTY) {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
+  if (opts.tokenStdin) {
+    const piped = await readHiddenToken('');
+    if (piped) token = piped;
+  }
+
+  let protocol = detectUploadProtocol({
+    protocol: explicitProtocol,
+    serverUrl,
+    token
+  });
+  const missingRequired = !serverUrl
+    || (protocol === 'ai-workbench' && !token)
+    || (protocol === 'generic' && !memberName);
+  const interactive = process.stdin.isTTY && !opts.tokenStdin && (missingRequired || (!opts.serverUrl && !opts.token && !opts.member));
+
+  if (interactive) {
+    if (!opts.serverUrl) {
+      const rlUrl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        serverUrl = (await rlUrl.question(
+          `网站/上报地址（例 https://你的域名 或 http://127.0.0.1:13100）${serverUrl ? ` [${serverUrl}]` : ''}: `
+        )).trim() || serverUrl;
+      } finally {
+        rlUrl.close();
+      }
+    }
+
+    protocol = detectUploadProtocol({ protocol: explicitProtocol, serverUrl, token });
+
+    if (!opts.token && !String(configOptions.env?.AGY_COST_TOKEN || '').trim()) {
+      const promptMsg = protocol === 'ai-workbench'
+        ? `个人上传密钥 (aiw_sq_...，输入不回显${token ? `，直接回车沿用 ${maskToken(token)}` : ''}): `
+        : `Bearer Token (输入不回显${token ? `，直接回车沿用 ${maskToken(token)}` : '，可空'}): `;
+      const entered = await readHiddenToken(promptMsg);
+      if (entered) token = entered;
+    }
+
+    protocol = detectUploadProtocol({ protocol: explicitProtocol, serverUrl, token });
+
+    const rlRest = createInterface({ input: process.stdin, output: process.stdout });
     try {
-      serverUrl = (await rl.question(`上报接口 URL${serverUrl ? ` [${serverUrl}]` : ''}: `)).trim() || serverUrl;
-      token = (await rl.question(`Bearer Token${token ? ` [${maskToken(token)}]` : ' (可空)'}: `)).trim() || token;
-      memberName = (await rl.question(`成员名称（例 long / partner）${memberName ? ` [${memberName}]` : ''}: `)).trim() || memberName;
-      deviceName = (await rl.question(`设备名称${deviceName ? ` [${deviceName}]` : ' (回车用主机名)'}: `)).trim() || deviceName;
-      source = ((await rl.question(`统计来源 cli/desktop/both [${source}]: `)).trim() || source).toLowerCase();
-      const rawInt = (await rl.question(`定时上报间隔秒数 [${intervalSec}]: `)).trim();
-      if (rawInt) intervalSec = Number(rawInt);
+      if (protocol === 'generic' && !opts.member) {
+        memberName = (await rlRest.question(`成员名称（例 long / partner）${memberName ? ` [${memberName}]` : ''}: `)).trim() || memberName;
+      }
+      if (!opts.device) {
+        deviceName = (await rlRest.question(`设备标识${deviceName ? ` [${deviceName}]` : ' (回车用默认主机名)'}: `)).trim() || deviceName;
+      }
+      if (!opts.sourceExplicit) {
+        source = ((await rlRest.question(`统计来源 cli/desktop/both [${source}]: `)).trim() || source).toLowerCase();
+      }
+      if (opts.intervalSec == null) {
+        const rawInt = (await rlRest.question(`定时上报间隔秒数 [${intervalSec}]: `)).trim();
+        if (rawInt) intervalSec = Number(rawInt);
+      }
     } finally {
-      rl.close();
+      rlRest.close();
     }
   }
 
   const saved = saveSyncConfig({
+    protocol: explicitProtocol || protocol,
     serverUrl,
     token,
     memberName,
     deviceName,
     source,
     pricingMode,
-    intervalSec
+    intervalSec,
+    lookbackDays
   }, configOptions);
 
   console.log(`已保存团队上报配置 -> ${saved.path}`);
-  console.log(`  成员: ${saved.config.memberName} (${saved.config.memberId}) | 设备: ${saved.config.deviceName} (${saved.config.deviceId})`);
-  console.log(`  来源: ${saved.config.source} | 计价: ${saved.config.pricingMode} | 间隔: ${saved.config.intervalSec}s | Token: ${maskToken(saved.config.token)}`);
+  console.log(`  协议: ${saved.config.protocol} | 目标: ${saved.config.serverUrl}`);
+  if (saved.config.protocol === 'ai-workbench') {
+    console.log(`  设备: ${saved.config.deviceId} | 来源: ${saved.config.source} | 回溯: ${saved.config.lookbackDays} 天 | 间隔: ${saved.config.intervalSec}s | 密钥: ${maskToken(saved.config.token)}`);
+  } else {
+    console.log(`  成员: ${saved.config.memberName} (${saved.config.memberId}) | 设备: ${saved.config.deviceName} (${saved.config.deviceId})`);
+    console.log(`  来源: ${saved.config.source} | 计价: ${saved.config.pricingMode} | 间隔: ${saved.config.intervalSec}s | Token: ${maskToken(saved.config.token)}`);
+  }
   console.log('\n下一步:');
   console.log('  1. 测试预览载荷: agy-cost --upload --dry-run');
   console.log('  2. 立即上传一次: agy-cost --upload');
@@ -456,6 +583,22 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
     return await handleSetupUpload(opts, configOptions);
   }
 
+  if (opts.setServerUrl) {
+    const existing = readSyncConfig(configOptions);
+    if (!existing) {
+      throw new Error('尚未配置上报参数，请先运行: agy-cost --setup-upload --server <URL>');
+    }
+    const nextProtocol = opts.protocol || existing.protocol;
+    const saved = saveSyncConfig({
+      ...existing,
+      protocol: nextProtocol,
+      serverUrl: opts.setServerUrl
+    }, configOptions);
+    console.log(`上报地址已更新 -> ${saved.config.serverUrl} (协议: ${saved.config.protocol}，原密钥与定时任务已保留)`);
+    console.log('可运行 agy-cost --upload 立即验证连通性。');
+    return saved;
+  }
+
   if (opts.scheduleStatus) {
     let cfg = null;
     try { cfg = readSyncConfig(configOptions); } catch (e) { cfg = { error: e.message }; }
@@ -472,12 +615,17 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       console.log(`配置文件: ${syncConfigPath(configOptions)}`);
       if (!cfg) console.log('上报配置: 未配置（运行 agy-cost --setup-upload 配置）');
       else if (cfg.error) console.log(`上报配置异常: ${cfg.error}`);
-      else {
-        console.log(`上报配置: member=${cfg.memberName} (${cfg.memberId}), device=${cfg.deviceName}, source=${cfg.source}, interval=${cfg.intervalSec}s`);
+      else if (cfg.protocol === 'ai-workbench') {
+        console.log(`上报配置: protocol=ai-workbench, device=${cfg.deviceId}, source=${cfg.source}, days=${cfg.lookbackDays}, interval=${cfg.intervalSec}s`);
+        console.log(`目标地址: ${cfg.serverUrl} | 密钥: ${maskToken(cfg.token)}`);
+      } else {
+        console.log(`上报配置: protocol=${cfg.protocol}, member=${cfg.memberName} (${cfg.memberId}), device=${cfg.deviceName}, source=${cfg.source}, interval=${cfg.intervalSec}s`);
         console.log(`目标地址: ${cfg.serverUrl} | Token: ${maskToken(cfg.token)}`);
       }
       if (state.lastUploadedAtMs) {
         console.log(`最近上传: ${fmtLocalTime(state.lastUploadedAtMs)} | 状态: ${state.lastStatus}${state.lastError ? ` (${state.lastError})` : ''}`);
+      } else if (state.lastAttemptAtMs && state.lastError) {
+        console.log(`最近尝试: ${fmtLocalTime(state.lastAttemptAtMs)} | 状态: ${state.lastStatus} (${state.lastError})`);
       } else {
         console.log('最近上传: 尚无记录');
       }
@@ -495,7 +643,7 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   if (opts.installSchedule) {
     const cfg = readSyncConfig(configOptions);
     if (!cfg && !opts.dryRun) {
-      throw new Error('请先配置上报参数: agy-cost --setup-upload --server <URL> --member <名称>');
+      throw new Error('请先配置上报参数: agy-cost --setup-upload --server <URL>');
     }
     const res = installUploadSchedule({
       ...configOptions,
@@ -524,29 +672,41 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   if (opts.upload || opts.daemon) {
     let cfg = readSyncConfig(configOptions);
     if (!cfg && opts.upload && opts.dryRun) {
+      const defDev = defaultDeviceIdentity({ platform });
+      const previewUrl = opts.serverUrl || 'http://127.0.0.1:13100/api/shared-quota/report';
+      const previewProtocol = detectUploadProtocol({
+        protocol: opts.protocol,
+        serverUrl: previewUrl,
+        token: opts.token
+      });
       cfg = {
         version: 1,
-        serverUrl: opts.serverUrl || 'http://127.0.0.1:3100/api/team-quota/antigravity',
+        protocol: previewProtocol,
+        serverUrl: previewUrl,
         token: opts.token || '',
         memberId: opts.member || 'preview',
         memberName: opts.member || 'preview',
-        deviceId: opts.device || 'preview-device',
-        deviceName: opts.device || 'preview-device',
+        deviceId: opts.device || defDev.id,
+        deviceName: opts.device || defDev.name,
         source: opts.sourceExplicit ? opts.source : 'both',
         pricingMode: opts.pricingMode,
         intervalSec: opts.intervalSec || DEFAULT_UPLOAD_INTERVAL_SEC,
-        heartbeatSec: 1800
+        heartbeatSec: 1800,
+        lookbackDays: opts.lookbackDays || DEFAULT_LOOKBACK_DAYS
       };
     } else if (!cfg) {
-      throw new Error('未找到上报配置，请先运行: agy-cost --setup-upload --server <URL> --member <名称>');
+      if (opts.quiet) return { status: 'unconfigured-skipped' };
+      throw new Error('未找到上报配置，请先运行: agy-cost --setup-upload --server <URL>');
     } else {
       cfg = {
         ...cfg,
+        ...(opts.protocol ? { protocol: opts.protocol } : {}),
         ...(opts.sourceExplicit ? { source: opts.source } : {}),
         ...(opts.pricingExplicit ? { pricingMode: opts.pricingMode } : {}),
         ...(opts.intervalSec ? { intervalSec: opts.intervalSec } : {}),
+        ...(opts.lookbackDays ? { lookbackDays: opts.lookbackDays } : {}),
         ...(opts.member ? { memberName: opts.member } : {}),
-        ...(opts.device ? { deviceName: opts.device } : {})
+        ...(opts.device ? { deviceId: opts.device, deviceName: opts.device } : {})
       };
     }
 
@@ -555,7 +715,7 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       return;
     }
 
-    const { report, scanStats } = buildTeamQuotaReport({
+    const built = buildUploadReport({
       config: cfg,
       cliVersion: CLI_VERSION,
       nowMs,
@@ -564,18 +724,36 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       platform,
       start5hMs: opts.start5hMs,
       startWeekMs: opts.startWeekMs,
+      lookbackDays: opts.lookbackDays,
       ratesOverride: rates
     });
+    const { report, scanStats } = built;
     const res = await uploadTeamQuotaReport({
       config: cfg,
       report,
+      cliVersion: CLI_VERSION,
       dryRun: opts.dryRun,
       force: opts.force,
+      quiet: opts.quiet,
       nowMs,
       configOptions
     });
     if (opts.json || opts.dryRun) {
       console.log(JSON.stringify(res.status === 'dry-run' ? res.payload : { ...res, scanStats }, null, 2));
+    } else if (opts.quiet) {
+      return res;
+    } else if (res.status === 'offline-skipped') {
+      console.log(`跳过上报（服务器暂不可达）: ${res.error}`);
+    } else if (cfg.protocol === 'ai-workbench') {
+      if (res.status === 'skipped-unchanged') {
+        console.log(`跳过上报（60 秒内已同步相同快照，15m 桶 ${report.buckets.length} 条）`);
+      } else {
+        const stored = res.responseBody?.bucketsStored ?? report.buckets.length;
+        const quotaUp = res.responseBody?.quotaUpdated ?? report.quota.length;
+        console.log(
+          `上报成功 (HTTP ${res.httpStatus}): 15m 桶 ${report.buckets.length} 条 (入库 ${stored}) | 总池快照 ${report.quota.length} 项 (更新 ${quotaUp}) -> ${cfg.serverUrl}`
+        );
+      }
     } else if (res.status === 'skipped-unchanged') {
       console.log(`跳过上报（用量未变化且在心跳间隔内），周=$${report.windows.weekly.costUsd.toFixed(2)}`);
     } else {

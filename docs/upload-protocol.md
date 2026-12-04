@@ -1,8 +1,72 @@
-# 团队额度上报接口规范 (`v1`)
+# 团队额度上报接口规范
 
-供 `ai-workbench` 或自托管团队看板接收成员周期花费与共享套餐剩余比例。
+`agy-cost` 支持两种上报协议（默认自动识别）：
 
-## 1. 请求规范
+1. **`ai-workbench` 协议（默认推荐）**：对接 AI Workbench `POST <origin>/api/shared-quota/report`，按 **15 分钟时间桶 + 个人专属密钥** 上报，支持断网 8 天自动补传、服务端按真实周期动态切片与历史归档。
+2. **`generic` 协议（通用 Webhook）**：对接自定义看板，按周期汇总快照上报。
+
+---
+
+## 一、AI Workbench 协议 (`protocol: "ai-workbench"`)
+
+### 1. 请求规范
+
+- **Method**: `POST <origin>/api/shared-quota/report`（配置时只填站点根地址 `https://example.com` 或 `http://127.0.0.1:13100` 会自动补全路径）
+- **传输安全**: 仅允许 `https://` 或本机回环 `http://127.0.0.1` / `localhost` / `[::1]`
+- **Headers**:
+  - `Content-Type: application/json`
+  - `Authorization: Bearer aiw_sq_<43位个人密钥>`（服务端按密钥哈希绑定 `(pool_id, user_id)`，无需客户端自报成员名）
+  - `User-Agent: agy-cost/<cliVersion>`
+
+### 2. 请求体 JSON 结构（严格模式，不含额外键）
+
+```json
+{
+  "version": 1,
+  "deviceId": "linux-workstation",
+  "sampledAt": "2026-12-04T02:30:00.000Z",
+  "quota": [
+    {
+      "modelPool": "gemini",
+      "windowKind": "5h",
+      "remainingPercent": 80.13,
+      "resetAt": "2026-12-04T05:02:23.000Z"
+    },
+    {
+      "modelPool": "gemini",
+      "windowKind": "weekly",
+      "remainingPercent": 44.0,
+      "resetAt": "2026-12-08T06:04:40.000Z"
+    }
+  ],
+  "buckets": [
+    {
+      "bucketStartMs": 1796350500000,
+      "modelPool": "gemini",
+      "model": "Gemini 4 Carbon (High)",
+      "requests": 12,
+      "inputTokens": 120000,
+      "cacheReadTokens": 800000,
+      "outputTokens": 15000,
+      "costUsd": 1.234567
+    }
+  ]
+}
+```
+
+### 3. 关键约束
+
+- **`buckets`**：按 `billedAt = timestampMs + durationMs` 向下取整到 15 分钟边界（`bucketStartMs % 900000 === 0`），按 `(bucketStartMs, modelPool, model)` 聚合最近 8 天（可配 `--days 1..30`），最多 1500 桶、载荷不超过 500 KB；服务端按统一正式标准价 (`standard`) 重算并幂等 `UPSERT`。
+- **`quota`**：同时融合本机 CLI 状态栏 `/tmp/agy-cost-quota-state.json` 与桌面端 `agy-powertools/quota-samples.json`（`checkpoints.at(-1).fraction`），自动剔除未触发重置时间（如 `resetTimeMs = 0`）与过期本地缓存（CLI > 15 分钟、Powertools > 60 分钟），避免误覆盖其他成员的新快照。
+- **心跳策略**：每 5 分钟定时上报均会向服务端同步（仅保留 60 秒防连点保护），保证成员在线状态持续处于「已同步」。
+
+---
+
+## 二、通用 Webhook 协议 (`protocol: "generic"`)
+
+通过 `--protocol generic`（或配置自定义路径且非 `aiw_sq_` 密钥）启用。
+
+### 1. 请求规范
 
 - **Method**: `POST <serverUrl>`
 - **Headers**:

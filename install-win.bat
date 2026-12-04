@@ -29,9 +29,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 
 echo.
 echo 下一步（在 CMD / PowerShell 中执行）:
-echo   "%SHIM_DIR%\agy-cost.cmd" --setup-upload --server https://你的服务器/api/... --member 对方名字
-echo   "%SHIM_DIR%\agy-cost.cmd" --upload --dry-run
-echo   "%SHIM_DIR%\agy-cost.cmd" --install-schedule
-echo   "%SHIM_DIR%\agy-cost.cmd" --update
+echo   1. 配对站点（交互隐藏粘贴网页端生成的 aiw_sq_... 个人密钥）:
+echo      "%SHIM_DIR%\agy-cost.cmd" --setup-upload --server https://你的站点域名
+echo   2. 预览与首次上报:
+echo      "%SHIM_DIR%\agy-cost.cmd" --upload --dry-run
+echo      "%SHIM_DIR%\agy-cost.cmd" --upload
+echo   3. 开启每 5 分钟后台静默同步 / 后续一键升级:
+echo      "%SHIM_DIR%\agy-cost.cmd" --install-schedule
+echo      "%SHIM_DIR%\agy-cost.cmd" --update
 echo.
 pause
