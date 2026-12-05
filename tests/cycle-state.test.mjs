@@ -328,3 +328,39 @@ test('calibrateRefreshSchedule supports countdown, cycleStart, clear, and dashbo
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('inspectQuotaSources and resolveRefreshCycle ignore untouched CLI buckets with resetTimeMs=0', () => {
+  const { root, desktopDir, dataDir, cliTempDir } = makeTempEnv();
+  try {
+    const nowMs = Date.parse('2026-12-05T04:00:00Z');
+    const validResetMs = Date.parse('2026-12-08T06:04:40Z');
+    const cliStatePath = join(cliTempDir, 'agy-cost-quota-state.json');
+
+    writeFileSync(cliStatePath, JSON.stringify({
+      sampledAtMs: nowMs - 30_000,
+      buckets: [
+        { pool: 'claude', window: '5h', bucketId: '3p-5h', remainingFraction: 1.0, resetTimeMs: 0, sampledAtMs: nowMs - 30_000 },
+        { pool: 'claude', window: 'weekly', bucketId: '3p-weekly', remainingFraction: 1.0, resetTimeMs: 0, sampledAtMs: nowMs - 30_000 },
+        { pool: 'gemini', window: 'weekly', bucketId: 'gemini-weekly', remainingFraction: 0.44, resetTimeMs: validResetMs, sampledAtMs: nowMs - 30_000 }
+      ]
+    }));
+
+    const weekly = resolveRefreshCycle('weekly', desktopDir, dataDir, nowMs, null, {
+      env: { AGY_COST_QUOTA_STATE: cliStatePath },
+      tempDir: cliTempDir
+    });
+    assert.equal(weekly.hasAnchor, true);
+    assert.equal(weekly.pools.length, 1);
+    assert.equal(weekly.pools[0].pool, 'gemini');
+    assert.equal(weekly.pools[0].resetTimeMs, validResetMs);
+
+    const fiveHour = resolveRefreshCycle('5h', desktopDir, dataDir, nowMs, null, {
+      env: { AGY_COST_QUOTA_STATE: cliStatePath },
+      tempDir: cliTempDir
+    });
+    assert.equal(fiveHour.hasAnchor, false);
+    assert.equal(fiveHour.pools.length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

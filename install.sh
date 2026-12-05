@@ -20,5 +20,5 @@ fi
 echo "常用命令:"
 echo "  agy-cost --cycle                                      # 本轮周刷新用量（按刷新时间与官方重置）"
 echo "  agy-cost --install-plugin                             # 安装 / 同步 Antigravity 桌面端 UI 插件"
-echo "  agy-cost --setup-upload --server <URL> --member <名字>"
+echo "  agy-cost --setup-upload --server https://你的站点域名"
 echo "  agy-cost --update                                     # 从 GitHub 升级代码并同步插件"
