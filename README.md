@@ -8,8 +8,8 @@
 - **严格按真实刷新时间起算（拒绝周一 00:00）**：自动对齐各模型池（`gemini` / `claude` / `argon`）的周刷新与 5 小时刷新时间，支持同时读取桌面端 Powertools 快照与 CLI 状态栏快照；即使关闭或卸载 Powertools，也会根据本地缓存的刷新锚点按 7 天自动续推，并支持按「下次刷新时间 / 倒计时 / 本轮起始」手动校准。
 - **官方手动重置（Official Manual Reset）完整支持**：自动识别刷新时间提前迁移与周期内配额跃升（>= 25%），并支持在插件 UI 或命令行登记官方临时手动重置（可选保持原刷新时刻、自重置起顺延 7 天或指定新刷新时间），同时自动归档「当前分段 / 重置前本轮 / 合并完整原周」供按整周或按重置后灵活分摊。
 - **与 Powertools 同口径对齐**：默认按公开 API 正式标准价 (`standard`)、`billedAt` 计费完成时间与分模型池周期起点统计，直接只读扫描 SQLite 对话库（含 WAL 与子代理）。
-- **团队额度定时上报**：定时将本机 `5h` / `周` / `今日` 花费（USD）与共享池剩余百分比快照上传至服务端，供网页端按费用比例分摊每位成员的实际套餐消耗（详见 [docs/upload-protocol.md](docs/upload-protocol.md)）。
-- **配置与代码彻底隔离**：个人上报 URL、Bearer Token 与成员身份保存在用户本机配置目录（Linux/macOS `~/.config/agy-cost/sync.json`，Windows `%APPDATA%\agy-cost\sync.json`），刷新校准与官方重置记录保存在 `~/.gemini/antigravity/plugin_data/agy-cost/prefs.json`，绝不进入 Git 仓库。
+- **团队额度定时上报（插件内置零黑框 + 系统无窗选配）**：直接在 Antigravity 左侧「费用对账」顶部的「同步到爱之家」卡片中粘贴 `aiw_sq_...` 个人上传密钥即可开启插件进程内每 5 分钟静默上报（零黑框、多窗口去重、离线下次自动补传最近 8 天），并保留三层无窗系统计划任务选配（详见 [docs/upload-protocol.md](docs/upload-protocol.md)）。
+- **配置与代码彻底隔离**：个人上报 URL、Bearer Token（Windows 自动使用系统 DPAPI 加密 + 私有目录 ACL）与成员身份保存在用户本机配置目录（Linux/macOS `~/.config/agy-cost/sync.json`，Windows `%APPDATA%\agy-cost\sync.json`），刷新校准与官方重置记录保存在 `~/.gemini/antigravity/plugin_data/agy-cost/prefs.json`，绝不进入 Git 仓库。
 - **通过 GitHub 一键升级与协同推送**：支持 `agy-cost --update` 一键拉取最新代码，并在已安装桌面端插件时自动同步插件文件（工作区有未提交修改会自动中止提醒，不覆盖本地改动）。
 
 ## 环境要求
@@ -31,13 +31,17 @@ cd agy-cost
 
 ### Windows（桌面端推荐）
 
-1. 克隆或下载仓库后：
-   - 双击 `install-win.bat`：注册全局命令（`agy-cost`、`agy-cost-check`、`agy-cost-query`）加入用户 `PATH`，并**自动安装 / 同步 Antigravity 桌面端「费用对账」插件**。
-   - 双击 `check-win.bat`：一键查看本轮周刷新、5h 刷新与今日对账单。
-   - 双击 `query-win.bat`：打开交互式中文菜单（查本轮刷新、查重置前分段、登记官方手动重置、两人实际账单分摊换算）。
-2. 在 Antigravity 桌面端打开插件：
-   - 左侧导航栏点击 **「费用对账」**，或右侧面板点 **`+` -> 「费用对账」**。
-   - 也可在任意对话直接输入「打开费用对账面板」。
+1. 克隆或解压本站下载的插件包后，双击 `install-win.bat`：
+   - 自动检测系统 Node.js 22.13+ 或兜底 Antigravity 内置 `agy-node.cmd`，并将运行时写入插件 `mcp_config.json`；
+   - 自动把解压包部署到固定目录 `%LOCALAPPDATA%\agy-cost\app`（安装完成后可放心删除下载包），注册全局命令并**安装 / 同步 Antigravity「费用对账」插件**。
+2. 打开或重启 Antigravity，在左侧栏点击 **「费用对账」**（或右侧面板点 **`+` -> 「费用对账」**）。
+3. 在面板顶部的 **「同步到爱之家」** 卡片中粘贴网站生成的 `aiw_sq_...` 个人密钥，点击 **「验证并开启每 5 分钟自动同步」**。近期的 Powertools 或 CLI 状态栏快照可提供剩余百分比和重置时间。缺少有效快照时只上报用量。迁移时，只有爱之家确认收到 Gemini 5 小时和周额度快照，才会清理同站旧任务。
+
+### Linux / macOS
+
+```bash
+./install.sh            # 安装命令链接并自动安装 Antigravity UI 插件（加 --no-plugin 仅装 CLI）
+```
 
 ### 常用查询命令
 
@@ -86,7 +90,7 @@ agy-cost --uninstall-schedule # 卸载定时器
 4. 后续从 SSH 隧道切换为公网 HTTPS 域名（保留原密钥与定时任务，无需重配）：
 
 ```bash
-agy-cost --set-server https://你的新域名
+agy-cost --set-server https://你的新域名 --keep-token
 agy-cost --upload
 ```
 

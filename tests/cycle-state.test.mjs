@@ -312,7 +312,10 @@ test('calibrateRefreshSchedule supports countdown, cycleStart, clear, and dashbo
       source: 'desktop',
       dataDir,
       home: root,
-      env: { ANTIGRAVITY_APP_DATA_DIR: desktopDir },
+      env: {
+        ANTIGRAVITY_APP_DATA_DIR: desktopDir,
+        AGY_COST_QUOTA_STATE: join(cliTempDir, 'missing-quota-state.json')
+      },
       nowMs
     });
     assert.equal(dash.active.preset, 'cycle');

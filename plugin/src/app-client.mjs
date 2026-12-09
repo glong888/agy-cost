@@ -48,6 +48,18 @@ const state = {
   billCurrency: 'CNY',
   copyFeedback: '',
   showCopyFallback: false,
+  // AI Workbench built-in zero-popup sync state
+  wbFormOpen: false,
+  wbServerUrl: 'https://ai.ximulong.cn',
+  wbToken: '',
+  wbSource: 'both',
+  wbDeviceId: '',
+  wbAutoSync: true,
+  wbConfirmedOrigin: '',
+  wbBusy: false,
+  wbFeedback: '',
+  wbFeedbackType: '',
+  wbConfirmDisconnect: false,
   inFlight: 0
 };
 
@@ -193,6 +205,10 @@ function applyDashboardData(payload, { hydratePrefs = false } = {}) {
     state.billCurrency = payload.prefs.billCurrency === 'USD' ? 'USD' : 'CNY';
   }
 
+  if (payload.workbenchSync) {
+    hydrateWorkbenchForm(payload.workbenchSync, { force: hydratePrefs });
+  }
+
   if (!state.resetAt) {
     state.resetAt = toDatetimeLocalValue(Date.now());
   }
@@ -203,7 +219,19 @@ function applyDashboardData(payload, { hydratePrefs = false } = {}) {
   render();
 }
 
-const app = new App({ name: 'Agy Cost', version: '1.2.0' }, {});
+function hydrateWorkbenchForm(wb, { force = false } = {}) {
+  if (!wb) return;
+  if (force || !state.wbFormOpen) {
+    const nextUrl = wb.serverOrigin || wb.defaultServerOrigin || 'https://ai.ximulong.cn';
+    if (nextUrl !== state.wbServerUrl) state.wbConfirmedOrigin = '';
+    state.wbServerUrl = nextUrl;
+    state.wbSource = wb.source || 'both';
+    state.wbDeviceId = wb.deviceId || '';
+    state.wbAutoSync = wb.autoSync !== false;
+  }
+}
+
+const app = new App({ name: 'Agy Cost', version: '1.3.0' }, {});
 
 app.ontoolinput = () => {
   if (!state.data) {
@@ -807,6 +835,154 @@ function renderSourcesTable(sources, cnyRate) {
   `;
 }
 
+function renderWorkbenchSyncCard(wb) {
+  const s = wb || {
+    configured: false,
+    defaultServerOrigin: 'https://ai.ximulong.cn',
+    serverOrigin: 'https://ai.ximulong.cn',
+    tokenMasked: '',
+    deviceId: '',
+    source: 'both',
+    intervalSec: 300,
+    autoSync: true,
+    lastStatus: null,
+    lastUploadedAtMs: null,
+    lastBucketsStored: null,
+    lastQuotaUpdated: null,
+    lastError: null,
+    pluginTimerActive: false
+  };
+  const showForm = !s.configured || state.wbFormOpen;
+  let dotCls = 'idle';
+  let statusBadge = '未配对';
+  let badgeCls = 'pill-muted';
+
+  if (s.configured) {
+    if (s.lastStatus === 'error') {
+      dotCls = 'err';
+      statusBadge = '同步异常';
+      badgeCls = 'pill-warn';
+    } else if (!s.autoSync) {
+      dotCls = 'warn';
+      statusBadge = '已暂停自动同步';
+      badgeCls = 'pill-warn';
+    } else if (s.lastStatus === 'offline') {
+      dotCls = 'warn';
+      statusBadge = '离线待补传';
+      badgeCls = 'pill-warn';
+    } else {
+      dotCls = 'ok';
+      statusBadge = '插件后台每 5 分钟静默同步';
+      badgeCls = 'pill-ok';
+    }
+  }
+
+  const intervalMin = Math.max(1, Math.round((s.intervalSec || 300) / 60));
+  const lastSyncText = s.lastUploadedAtMs
+    ? `最近同步 ${fmtShortTime(s.lastUploadedAtMs)}${s.lastBucketsStored != null ? `（${s.lastBucketsStored} 桶 / ${s.lastQuotaUpdated ?? 0} 项额度）` : ''}`
+    : '等待首次同步';
+  const sourceLabel = s.source === 'desktop' ? '仅桌面端' : s.source === 'cli' ? '仅 CLI' : '桌面端+CLI';
+
+  return `
+    <section class="card wb-card ${s.configured ? 'connected' : ''}" aria-label="同步到爱之家">
+      <div class="wb-head">
+        <div class="wb-title-row">
+          <span class="wb-dot ${dotCls}" aria-hidden="true"></span>
+          <strong style="font-size:13.5px">同步到爱之家（AI Workbench）</strong>
+          <span class="pill-tag ${badgeCls}">${esc(statusBadge)}</span>
+          ${s.configured && s.tokenProtected ? `<span class="pill-tag">DPAPI 加密</span>` : ''}
+        </div>
+        <div class="wb-actions-right">
+          ${s.configured ? `
+            <button type="button" class="btn btn-sm btn-primary" id="btn-wb-sync-now" ${state.wbBusy ? 'disabled' : ''}>
+              ${state.wbBusy ? '同步中...' : '立即同步'}
+            </button>
+            <button type="button" class="btn btn-sm" id="btn-wb-toggle-form" ${state.wbBusy ? 'disabled' : ''}>
+              ${state.wbFormOpen ? '收起配置' : '配置 / 更换密钥'}
+            </button>
+          ` : ''}
+        </div>
+      </div>
+
+      ${s.configured ? `
+        <div class="wb-meta">
+          <span>站点：<span class="mono">${esc(s.serverOrigin)}</span></span>
+          <span>设备：<span class="mono">${esc(s.deviceId || '-')}</span></span>
+          <span>范围：${esc(sourceLabel)}</span>
+          <span>密钥：<span class="mono">${esc(s.tokenMasked || '-')}</span></span>
+          <span>${esc(lastSyncText)}</span>
+        </div>
+        ${s.lastQuotaUpdated === 0 && s.lastStatus === 'ok' ? '<p class="wb-meta">最近一次同步未更新额度。请确认 Powertools 或 CLI 状态栏已有近期的 Gemini 额度快照，再点「立即同步」。</p>' : ''}
+      ` : `
+        <div class="wb-meta">
+          <span>在网页端「账户与用量 → Gemini 额度」生成个人上传密钥（<code>aiw_sq_...</code>）粘贴到下方即可，全程在插件进程内每 ${intervalMin} 分钟零黑框静默上报，关闭 Antigravity 无新用量，下次打开自动补传最近 8 天。</span>
+        </div>
+      `}
+
+      ${s.configError ? `<div class="wb-feedback err">配置读取异常：${esc(s.configError)}</div>` : ''}
+      ${s.lastStatus === 'error' && s.lastError ? `<div class="wb-feedback err">最近一次上报失败：${esc(s.lastError)}</div>` : ''}
+      ${state.wbFeedback ? `<div class="wb-feedback ${state.wbFeedbackType === 'err' ? 'err' : 'ok'}">${esc(state.wbFeedback)}</div>` : ''}
+
+      ${showForm ? `
+        <div class="wb-form">
+          <div class="wb-grid">
+            <div class="field">
+              <label for="input-wb-server">爱之家站点地址（请核对与当前网页地址一致）</label>
+              <input type="url" id="input-wb-server" class="input" placeholder="https://ai.ximulong.cn" value="${esc(state.wbServerUrl)}" />
+            </div>
+            <div class="field">
+              <label for="input-wb-token">${s.configured ? '个人上传密钥（同站留空沿用原密钥，换站须重填）' : '个人上传密钥（aiw_sq_...）'}</label>
+              <input type="password" id="input-wb-token" class="input" autocomplete="off" spellcheck="false" placeholder="${s.configured ? '如需更换密钥或切换站点，请粘贴新 aiw_sq_...' : '粘贴网站生成的 aiw_sq_... 密钥'}" value="${esc(state.wbToken)}" />
+            </div>
+          </div>
+          <div class="wb-grid">
+            <div class="field">
+              <label for="select-wb-source">上报统计范围</label>
+              <select id="select-wb-source" class="input">
+                <option value="both" ${state.wbSource === 'both' ? 'selected' : ''}>桌面端 + CLI（推荐）</option>
+                <option value="desktop" ${state.wbSource === 'desktop' ? 'selected' : ''}>仅 Antigravity 桌面端</option>
+                <option value="cli" ${state.wbSource === 'cli' ? 'selected' : ''}>仅 Antigravity CLI</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="input-wb-device">本机设备标识${s.legacyDeviceId ? '（已自动沿用旧客户端标识防重算）' : '（从旧客户端迁移请保持同标识防 8 天重算）'}</label>
+              <input type="text" id="input-wb-device" class="input" placeholder="自动识别主机名" value="${esc(state.wbDeviceId)}" />
+            </div>
+          </div>
+          ${!s.configured ? `
+            <label class="wb-check">
+              <input type="checkbox" id="check-wb-confirm-origin" ${state.wbConfirmedOrigin && state.wbConfirmedOrigin === state.wbServerUrl.trim() ? 'checked' : ''} />
+              <span>已确认目标站点 <span class="mono">${esc(state.wbServerUrl.trim() || 'https://ai.ximulong.cn')}</span> 与我登录的爱之家一致（自托管请先修改地址再勾选）</span>
+            </label>
+          ` : ''}
+          <div class="wb-actions">
+            <div class="wb-actions-left">
+              <label class="wb-check">
+                <input type="checkbox" id="check-wb-autosync" ${state.wbAutoSync ? 'checked' : ''} />
+                <span>开启插件后台每 ${intervalMin} 分钟零弹窗自动上报</span>
+              </label>
+            </div>
+            <div class="wb-actions-right">
+              ${s.configured ? (state.wbConfirmDisconnect ? `
+                <button type="button" class="btn btn-sm btn-warn" id="btn-wb-disconnect-confirm" ${state.wbBusy ? 'disabled' : ''}>确认解绑</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-wb-disconnect-cancel" ${state.wbBusy ? 'disabled' : ''}>取消</button>
+              ` : `
+                <button type="button" class="btn btn-sm btn-ghost" id="btn-wb-disconnect" ${state.wbBusy ? 'disabled' : ''}>解绑</button>
+              `) : ''}
+              <button type="button" class="btn btn-sm btn-primary" id="btn-wb-save" ${state.wbBusy ? 'disabled' : ''}>
+                ${state.wbBusy ? '正在验证并上报...' : (s.configured ? '保存并立即同步' : '验证并开启每 5 分钟自动同步')}
+              </button>
+            </div>
+          </div>
+          <div class="muted xs">
+            上报每 15 分钟的用量与等效花费。读取到近期的 Powertools 或 CLI 状态栏额度快照时，会一起上报剩余百分比和重置时间。Windows 使用系统 DPAPI 保存上传密钥。
+          </div>
+        </div>
+      ` : ''}
+    </section>
+  `;
+}
+
 function render() {
   const root = document.getElementById('root');
   if (!root) return;
@@ -905,6 +1081,8 @@ function render() {
           <div class="quick-meta">今日 00:00 至今</div>
         </button>
       </section>
+
+      ${renderWorkbenchSyncCard(d.workbenchSync)}
 
       <section class="card filter-card">
         <div class="preset-row">
@@ -1100,6 +1278,165 @@ function bindEvents() {
 
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
     fetchDashboard(currentQueryParams());
+  });
+
+  // AI Workbench sync card handlers
+  document.getElementById('btn-wb-toggle-form')?.addEventListener('click', () => {
+    state.wbFormOpen = !state.wbFormOpen;
+    state.wbConfirmDisconnect = false;
+    state.wbFeedback = '';
+    if (state.wbFormOpen && state.data?.workbenchSync) {
+      hydrateWorkbenchForm(state.data.workbenchSync, { force: true });
+    }
+    render();
+  });
+  document.getElementById('input-wb-server')?.addEventListener('input', e => {
+    state.wbServerUrl = e.target.value;
+    state.wbConfirmedOrigin = '';
+    const cb = document.getElementById('check-wb-confirm-origin');
+    if (cb) {
+      cb.checked = false;
+      const confirmLabel = cb.parentElement?.querySelector('.mono');
+      if (confirmLabel) confirmLabel.textContent = state.wbServerUrl.trim() || 'https://ai.ximulong.cn';
+    }
+  });
+  document.getElementById('check-wb-confirm-origin')?.addEventListener('change', e => {
+    state.wbConfirmedOrigin = e.target.checked ? state.wbServerUrl.trim() : '';
+  });
+  document.getElementById('input-wb-token')?.addEventListener('input', e => {
+    state.wbToken = e.target.value;
+  });
+  document.getElementById('select-wb-source')?.addEventListener('change', e => {
+    state.wbSource = e.target.value;
+  });
+  document.getElementById('input-wb-device')?.addEventListener('input', e => {
+    state.wbDeviceId = e.target.value;
+  });
+  document.getElementById('check-wb-autosync')?.addEventListener('change', e => {
+    state.wbAutoSync = Boolean(e.target.checked);
+  });
+
+  document.getElementById('btn-wb-save')?.addEventListener('click', async () => {
+    if (state.wbBusy) return;
+    const targetUrl = state.wbServerUrl.trim();
+    if (!state.data?.workbenchSync?.configured && (!targetUrl || state.wbConfirmedOrigin !== targetUrl)) {
+      state.wbFeedback = '请先确认并勾选「目标站点地址与我登录的爱之家一致」，避免将密钥发往错误站点。';
+      state.wbFeedbackType = 'err';
+      render();
+      return;
+    }
+    state.wbBusy = true;
+    state.wbFeedback = '';
+    state.wbFeedbackType = '';
+    state.wbConfirmDisconnect = false;
+    render();
+    try {
+      const args = {
+        serverUrl: state.wbServerUrl.trim(),
+        source: state.wbSource,
+        deviceId: state.wbDeviceId.trim(),
+        autoSync: state.wbAutoSync
+      };
+      if (state.wbToken.trim()) args.token = state.wbToken.trim();
+      const res = await app.callServerTool({
+        name: 'save_workbench_sync',
+        arguments: args
+      });
+      const text = res?.content?.find(c => c.type === 'text')?.text || '';
+      if (res?.isError) {
+        state.wbFeedback = text || '保存或验证失败，请检查地址与密钥。';
+        state.wbFeedbackType = 'err';
+      } else {
+        state.wbToken = '';
+        state.wbConfirmedOrigin = '';
+        state.wbFormOpen = false;
+        if (res?.structuredContent?.status && state.data) {
+          state.data.workbenchSync = res.structuredContent.status;
+          hydrateWorkbenchForm(res.structuredContent.status, { force: true });
+        }
+        state.wbFeedback = text || '验证通过并已开启后台自动同步！';
+        state.wbFeedbackType = 'ok';
+      }
+    } catch (err) {
+      state.wbFeedback = `操作失败: ${err?.message || String(err)}`;
+      state.wbFeedbackType = 'err';
+    } finally {
+      state.wbBusy = false;
+      render();
+    }
+  });
+
+  document.getElementById('btn-wb-sync-now')?.addEventListener('click', async () => {
+    if (state.wbBusy) return;
+    state.wbBusy = true;
+    state.wbFeedback = '';
+    state.wbFeedbackType = '';
+    render();
+    try {
+      const res = await app.callServerTool({
+        name: 'sync_workbench_now',
+        arguments: {}
+      });
+      const text = res?.content?.find(c => c.type === 'text')?.text || '';
+      if (res?.structuredContent?.status && state.data) {
+        state.data.workbenchSync = res.structuredContent.status;
+      }
+      if (res?.isError) {
+        state.wbFeedback = text || '同步失败';
+        state.wbFeedbackType = 'err';
+      } else {
+        state.wbFeedback = text || '同步成功';
+        state.wbFeedbackType = 'ok';
+      }
+    } catch (err) {
+      state.wbFeedback = `同步失败: ${err?.message || String(err)}`;
+      state.wbFeedbackType = 'err';
+    } finally {
+      state.wbBusy = false;
+      render();
+    }
+  });
+
+  document.getElementById('btn-wb-disconnect')?.addEventListener('click', () => {
+    state.wbConfirmDisconnect = true;
+    render();
+  });
+  document.getElementById('btn-wb-disconnect-cancel')?.addEventListener('click', () => {
+    state.wbConfirmDisconnect = false;
+    render();
+  });
+  document.getElementById('btn-wb-disconnect-confirm')?.addEventListener('click', async () => {
+    if (state.wbBusy) return;
+    state.wbBusy = true;
+    state.wbFeedback = '';
+    render();
+    try {
+      const res = await app.callServerTool({
+        name: 'save_workbench_sync',
+        arguments: { disconnect: true }
+      });
+      const text = res?.content?.find(c => c.type === 'text')?.text || '';
+      if (res?.isError) {
+        state.wbFeedback = text || '解绑失败，请稍后重试。';
+        state.wbFeedbackType = 'err';
+      } else {
+        state.wbToken = '';
+        state.wbConfirmedOrigin = '';
+        state.wbConfirmDisconnect = false;
+        if (res?.structuredContent?.status && state.data) {
+          state.data.workbenchSync = res.structuredContent.status;
+          hydrateWorkbenchForm(res.structuredContent.status, { force: true });
+        }
+        state.wbFeedback = '已解绑爱之家同步配置。';
+        state.wbFeedbackType = 'ok';
+      }
+    } catch (err) {
+      state.wbFeedback = `解绑失败: ${err?.message || String(err)}`;
+      state.wbFeedbackType = 'err';
+    } finally {
+      state.wbBusy = false;
+      render();
+    }
   });
 
   document.getElementById('btn-refresh-rates')?.addEventListener('click', async () => {
