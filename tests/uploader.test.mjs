@@ -582,7 +582,7 @@ test('sync-config encrypts token on win32 without writing plaintext and workbenc
   }
 });
 
-test('process lock enforces user-isolated kernel flock on Linux, fail-closed errors, configDir co-location, and crash-safe macOS O_EXLOCK', async () => {
+test('process lock enforces exclusivity, fail-closed errors and configDir co-location', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-cost-lock-'));
   try {
     const lockPath = join(dir, 'sync-config.lock');
@@ -754,8 +754,15 @@ test('process lock enforces user-isolated kernel flock on Linux, fail-closed err
       () => tryAcquireProcessLockOnce(lockPath, { hostPlatform: 'win32', createServerFn: makeErrServer('ENOTSUP') }),
       /无法获取跨进程同步锁 \(ENOTSUP\)/
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
-    // 5. macOS (darwin): atomic open(2) O_EXLOCK | O_NONBLOCK (never unlinks lock file, EAGAIN -> busy, non-busy fails closed)
+test('macOS lock uses atomic O_EXLOCK and releases without unlinking', { skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cost-darwin-lock-'));
+  try {
+    const lockPath = join(dir, 'sync-config.lock');
     const openCalls = [];
     const closeCalls = [];
     let held = false;
