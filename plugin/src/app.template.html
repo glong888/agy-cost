@@ -645,6 +645,98 @@
       justify-content: space-between;
       gap: 8px;
     }
+    .wb-card {
+      border-color: var(--accent-border);
+      background: linear-gradient(180deg, color-mix(in srgb, var(--accent-bg) 55%, var(--bg-2)), var(--bg-2));
+    }
+    .wb-card.connected {
+      border-color: var(--border);
+      background: var(--bg-2);
+    }
+    .wb-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .wb-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .wb-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      background: var(--fg-3);
+    }
+    .wb-dot.ok { background: var(--success-fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-fg) 18%, transparent); }
+    .wb-dot.warn { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 18%, transparent); }
+    .wb-dot.err { background: var(--danger-fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger-fg) 18%, transparent); }
+    .wb-meta {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--fg-2);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 12px;
+    }
+    .wb-form {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-soft);
+      display: grid;
+      gap: 10px;
+    }
+    .wb-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .wb-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .wb-actions-left, .wb-actions-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .wb-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--fg-1);
+      cursor: pointer;
+    }
+    .wb-feedback {
+      margin-top: 8px;
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+    .wb-feedback.ok {
+      background: color-mix(in srgb, var(--success-fg) 12%, transparent);
+      color: var(--success-fg);
+      border: 1px solid color-mix(in srgb, var(--success-fg) 30%, transparent);
+    }
+    .wb-feedback.err {
+      background: var(--danger-bg);
+      color: var(--danger-fg);
+      border: 1px solid color-mix(in srgb, var(--danger-fg) 35%, transparent);
+    }
+    @media (max-width: 560px) {
+      .wb-grid { grid-template-columns: 1fr; }
+    }
     .footer {
       display: flex;
       flex-wrap: wrap;

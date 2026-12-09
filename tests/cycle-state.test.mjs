@@ -62,7 +62,8 @@ test('resolveRefreshCycle merges Desktop Powertools and fresher CLI statusline s
       }
     ]));
 
-    writeFileSync(join(cliTempDir, 'agy-cost-quota-state.json'), JSON.stringify({
+    const cliQuotaPath = join(cliTempDir, 'agy-cost-quota-state.json');
+    writeFileSync(cliQuotaPath, JSON.stringify({
       updatedAtMs: nowMs - 60_000,
       buckets: [
         {
@@ -77,7 +78,7 @@ test('resolveRefreshCycle merges Desktop Powertools and fresher CLI statusline s
     }));
 
     const cycle = resolveRefreshCycle('weekly', desktopDir, dataDir, nowMs, null, {
-      env: {},
+      env: { AGY_COST_QUOTA_STATE: cliQuotaPath },
       tempDir: cliTempDir
     });
     assert.equal(cycle.hasAnchor, true);
@@ -312,7 +313,10 @@ test('calibrateRefreshSchedule supports countdown, cycleStart, clear, and dashbo
       source: 'desktop',
       dataDir,
       home: root,
-      env: { ANTIGRAVITY_APP_DATA_DIR: desktopDir },
+      env: {
+        ANTIGRAVITY_APP_DATA_DIR: desktopDir,
+        AGY_COST_QUOTA_STATE: join(cliTempDir, 'missing-quota-state.json')
+      },
       nowMs
     });
     assert.equal(dash.active.preset, 'cycle');

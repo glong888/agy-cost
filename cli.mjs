@@ -24,7 +24,10 @@ import {
   DEFAULT_UPLOAD_INTERVAL_SEC,
   defaultDeviceIdentity,
   detectUploadProtocol,
+  extractServerOrigin,
+  isLoopbackHostname,
   maskToken,
+  normalizeUploadServerUrl,
   readSyncConfig,
   readUploadState,
   resolveCacheDir,
@@ -42,6 +45,13 @@ import {
   runUploadDaemon,
   uploadTeamQuotaReport
 } from './lib/uploader.mjs';
+import {
+  bumpSyncConfigEpoch,
+  cleanupVerifiedLegacyTask,
+  saveSyncConfigLocked,
+  snapshotSyncConfigVersion,
+  withSyncConfigLock
+} from './lib/workbench-sync.mjs';
 import {
   collectUsageEvents,
   parsePoolStartsSpec,
@@ -110,7 +120,8 @@ const HELP_TEXT = `agy-cost v${CLI_VERSION} — Antigravity CLI & Desktop 用量
 
 团队额度上报与定时任务:
   --setup-upload         配置团队服务器上报参数（支持交互隐藏粘贴密钥，默认自动适配 AI Workbench）
-  --set-server <URL>     仅切换上报地址（如从 SSH 隧道切到公网 HTTPS 域名，保留原密钥与定时器）
+  --set-server <URL>     仅切换上报地址（跨站点须配 --token；本机隧道迁 HTTPS 可配 --keep-token 显式沿用原密钥）
+  --keep-token           配合 --set-server 从本机回环隧道切到公网 HTTPS 时显式确认沿用原密钥
   --server <URL>         配合 --setup-upload 设置站点根地址或完整接口地址
   --token <密钥>         配合 --setup-upload 设置 Bearer Token（也支持 AGY_COST_TOKEN 或 --token-stdin）
   --token-stdin          从标准输入读取 Bearer Token（避免密钥出现在命令行历史）
@@ -157,6 +168,7 @@ export function parseCliArgs(argv, env = null) {
     refreshPricing: false,
     setupUpload: false,
     setServerUrl: '',
+    keepToken: false,
     upload: false,
     dryRun: false,
     force: false,
@@ -215,6 +227,8 @@ export function parseCliArgs(argv, env = null) {
       opts.setServerUrl = argv[++i].trim();
     } else if (arg.startsWith('--set-server=')) {
       opts.setServerUrl = arg.slice(13).trim();
+    } else if (arg === '--keep-token') {
+      opts.keepToken = true;
     } else if (arg === '--upload') {
       opts.upload = true;
     } else if (arg === '--dry-run') {
@@ -471,13 +485,38 @@ async function readHiddenToken(promptText) {
   });
 }
 
+function canReuseExistingToken(existing, nextServerUrl, { nextProtocol = '', allowTunnelSwitch = false } = {}) {
+  if (!existing?.token) return false;
+  let oldUrl;
+  let newUrl;
+  try {
+    oldUrl = new URL(String(existing.serverUrl || '').trim());
+    newUrl = new URL(String(nextServerUrl || '').trim());
+  } catch {
+    return false;
+  }
+  if (oldUrl.origin === newUrl.origin) return true;
+  if (!allowTunnelSwitch) return false;
+  // Strictly allow SSH loopback tunnel (http://127.0.0.1 / localhost / [::1]) -> https:// domain
+  // ONLY inside explicit `--set-server` when staying on `ai-workbench` protocol.
+  return (
+    existing.protocol === 'ai-workbench' &&
+    nextProtocol === 'ai-workbench' &&
+    oldUrl.protocol === 'http:' &&
+    isLoopbackHostname(oldUrl.hostname) &&
+    newUrl.protocol === 'https:'
+  );
+}
+
 async function handleSetupUpload(opts, configOptions) {
+  const initialVer = snapshotSyncConfigVersion(configOptions);
   const existing = (() => {
     try { return readSyncConfig(configOptions); } catch { return null; }
   })();
 
   let serverUrl = opts.serverUrl || existing?.serverUrl || '';
-  let token = opts.token || String(configOptions.env?.AGY_COST_TOKEN || '').trim() || existing?.token || '';
+  const explicitToken = String(opts.token || configOptions.env?.AGY_COST_TOKEN || '').trim();
+  let token = explicitToken || (canReuseExistingToken(existing, serverUrl) ? existing.token : '');
   let memberName = opts.member || existing?.memberName || '';
   let deviceName = opts.device || existing?.deviceName || '';
   let source = opts.sourceExplicit ? opts.source : (existing?.source || 'both');
@@ -511,11 +550,14 @@ async function handleSetupUpload(opts, configOptions) {
       } finally {
         rlUrl.close();
       }
+      if (!explicitToken && !canReuseExistingToken(existing, serverUrl)) {
+        token = '';
+      }
     }
 
     protocol = detectUploadProtocol({ protocol: explicitProtocol, serverUrl, token });
 
-    if (!opts.token && !String(configOptions.env?.AGY_COST_TOKEN || '').trim()) {
+    if (!explicitToken) {
       const promptMsg = protocol === 'ai-workbench'
         ? `个人上传密钥 (aiw_sq_...，输入不回显${token ? `，直接回车沿用 ${maskToken(token)}` : ''}): `
         : `Bearer Token (输入不回显${token ? `，直接回车沿用 ${maskToken(token)}` : '，可空'}): `;
@@ -545,7 +587,7 @@ async function handleSetupUpload(opts, configOptions) {
     }
   }
 
-  const saved = saveSyncConfig({
+  const saved = await saveSyncConfigLocked({
     protocol: explicitProtocol || protocol,
     serverUrl,
     token,
@@ -555,7 +597,7 @@ async function handleSetupUpload(opts, configOptions) {
     pricingMode,
     intervalSec,
     lookbackDays
-  }, configOptions);
+  }, configOptions, { expectedDigest: initialVer.digest, expectedEpoch: initialVer.epoch });
 
   console.log(`已保存团队上报配置 -> ${saved.path}`);
   console.log(`  协议: ${saved.config.protocol} | 目标: ${saved.config.serverUrl}`);
@@ -586,12 +628,16 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   const configOptions = { home, env, platform };
 
   if (opts.installPlugin) {
-    const res = installAntigravityPlugin({ rootDir: ROOT_DIR, home });
+    const res = installAntigravityPlugin({ rootDir: ROOT_DIR, home, env, platform });
     if (opts.json) {
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.log(`已安装 / 同步 Antigravity 桌面端插件 -> ${res.destDir}`);
-      console.log('打开方式: Antigravity 左侧栏「费用对账」或右侧面板「+ -> 费用对账」。');
+      console.log(`已安装 / 同步 Antigravity 插件 -> ${res.destDir}`);
+      console.log(`MCP 运行时: ${res.nodeCommand}${res.electronRunAsNode ? ' (ELECTRON_RUN_AS_NODE=1)' : ''}`);
+      if (res.legacyCleanup?.removed && res.legacyCleanup.detail) {
+        console.log(res.legacyCleanup.detail);
+      }
+      console.log('打开方式: Antigravity 左侧栏「费用对账」-> 顶部「同步到爱之家」粘贴密钥即可自动同步。');
     }
     return res;
   }
@@ -601,7 +647,7 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
     const installedPluginDir = join(home, '.gemini', 'config', 'plugins', 'agy-cost');
     if (res.status === 'updated' && existsSync(installedPluginDir) && existsSync(join(ROOT_DIR, 'plugin', 'plugin.json'))) {
       try {
-        installAntigravityPlugin({ rootDir: ROOT_DIR, home });
+        installAntigravityPlugin({ rootDir: ROOT_DIR, home, env, platform });
         res.pluginSynced = true;
       } catch {}
     }
@@ -629,16 +675,28 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   }
 
   if (opts.setServerUrl) {
-    const existing = readSyncConfig(configOptions);
-    if (!existing) {
-      throw new Error('尚未配置上报参数，请先运行: agy-cost --setup-upload --server <URL>');
-    }
-    const nextProtocol = opts.protocol || existing.protocol;
-    const saved = saveSyncConfig({
-      ...existing,
-      protocol: nextProtocol,
-      serverUrl: opts.setServerUrl
-    }, configOptions);
+    // Perform read-validate-write atomically inside sync-config.lock using the pinned verified config directory.
+    const saved = await withSyncConfigLock(configOptions, pinnedConfigOptions => {
+      const existing = readSyncConfig(pinnedConfigOptions);
+      if (!existing) {
+        throw new Error('尚未配置上报参数，请先运行: agy-cost --setup-upload --server <URL>');
+      }
+      const nextProtocol = opts.protocol || existing.protocol;
+      const normalizedNext = normalizeUploadServerUrl(opts.setServerUrl, nextProtocol);
+      const explicitTok = String(opts.token || pinnedConfigOptions.env?.AGY_COST_TOKEN || '').trim();
+      if (!explicitTok && existing.token && !canReuseExistingToken(existing, normalizedNext, { nextProtocol, allowTunnelSwitch: Boolean(opts.keepToken) })) {
+        throw new Error('更换不同站点地址时默认不沿用原密钥；请传入 --token 新密钥（若确认是从本机回环 SSH 隧道迁至同一站点的 HTTPS 域名，可加 --keep-token 显式授权沿用原密钥）。');
+      }
+      const nextToken = explicitTok || existing.token;
+      const res = saveSyncConfig({
+        ...existing,
+        protocol: nextProtocol,
+        serverUrl: normalizedNext,
+        token: nextToken
+      }, pinnedConfigOptions);
+      bumpSyncConfigEpoch(pinnedConfigOptions);
+      return res;
+    });
     console.log(`上报地址已更新 -> ${saved.config.serverUrl} (协议: ${saved.config.protocol}，原密钥与定时任务已保留)`);
     console.log('可运行 agy-cost --upload 立即验证连通性。');
     return saved;
@@ -661,8 +719,8 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       if (!cfg) console.log('上报配置: 未配置（运行 agy-cost --setup-upload 配置）');
       else if (cfg.error) console.log(`上报配置异常: ${cfg.error}`);
       else if (cfg.protocol === 'ai-workbench') {
-        console.log(`上报配置: protocol=ai-workbench, device=${cfg.deviceId}, source=${cfg.source}, days=${cfg.lookbackDays}, interval=${cfg.intervalSec}s`);
-        console.log(`目标地址: ${cfg.serverUrl} | 密钥: ${maskToken(cfg.token)}`);
+        console.log(`上报配置: protocol=ai-workbench, device=${cfg.deviceId}, source=${cfg.source}, days=${cfg.lookbackDays}, interval=${cfg.intervalSec}s, autoSync=${cfg.autoSync !== false}`);
+        console.log(`目标地址: ${cfg.serverUrl} | 密钥: ${maskToken(cfg.token)}${cfg.tokenProtected ? ' (DPAPI)' : ''}`);
       } else {
         console.log(`上报配置: protocol=${cfg.protocol}, member=${cfg.memberName} (${cfg.memberId}), device=${cfg.deviceName}, source=${cfg.source}, interval=${cfg.intervalSec}s`);
         console.log(`目标地址: ${cfg.serverUrl} | Token: ${maskToken(cfg.token)}`);
@@ -674,7 +732,8 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       } else {
         console.log('最近上传: 尚无记录');
       }
-      console.log(`后台定时 (${sched.kind}): ${sched.installed ? (sched.active ? '已启用运行中' : '已写入但未激活') : '未安装'}`);
+      const upgradeHint = sched.needsUpgrade ? '（检测到旧版任务路径/引擎，建议运行 agy-cost --install-schedule 原地升级为无窗私密任务）' : '';
+      console.log(`后台定时 (${sched.kind}${sched.engine ? ` / ${sched.engine}` : ''}): ${sched.installed ? (sched.active ? '已启用运行中' : '已写入但未激活') : '未安装'}${upgradeHint}`);
     }
     return;
   }
@@ -697,7 +756,16 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       intervalSec: opts.intervalSec || cfg?.intervalSec || DEFAULT_UPLOAD_INTERVAL_SEC
     });
     console.log(res.detail);
-    if (!res.ok) process.exitCode = 1;
+    if (res.ok) {
+      const legacy = await cleanupVerifiedLegacyTask(configOptions);
+      if (legacy.removed && legacy.detail) console.log(legacy.detail);
+      else if (legacy.error && legacy.detail) console.warn(`警告: ${legacy.detail}`);
+      else if (!legacy.verified && legacy.isAiw) {
+        console.log('提示: 旧版任务会保留到爱之家确认收到 Gemini 的 5 小时和周额度快照。确认本机两项额度可读后，运行 agy-cost --upload，再重新运行 agy-cost --install-schedule。');
+      }
+    } else {
+      process.exitCode = 1;
+    }
     return res;
   }
 
@@ -723,6 +791,15 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
 
   if (opts.upload || opts.daemon) {
     let cfg = readSyncConfig(configOptions);
+    const daemonOverrides = {
+      ...(opts.protocol ? { protocol: opts.protocol } : {}),
+      ...(opts.sourceExplicit ? { source: opts.source } : {}),
+      ...(opts.pricingExplicit ? { pricingMode: opts.pricingMode } : {}),
+      ...(opts.intervalSec ? { intervalSec: opts.intervalSec } : {}),
+      ...(opts.lookbackDays ? { lookbackDays: opts.lookbackDays } : {}),
+      ...(opts.member ? { memberName: opts.member } : {}),
+      ...(opts.device ? { deviceId: opts.device, deviceName: opts.device } : {})
+    };
     if (!cfg && opts.upload && opts.dryRun) {
       const defDev = defaultDeviceIdentity({ platform });
       const previewUrl = opts.serverUrl || 'http://127.0.0.1:13100/api/shared-quota/report';
@@ -750,20 +827,17 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       if (opts.quiet) return { status: 'unconfigured-skipped' };
       throw new Error('未找到上报配置，请先运行: agy-cost --setup-upload --server <URL>');
     } else {
-      cfg = {
-        ...cfg,
-        ...(opts.protocol ? { protocol: opts.protocol } : {}),
-        ...(opts.sourceExplicit ? { source: opts.source } : {}),
-        ...(opts.pricingExplicit ? { pricingMode: opts.pricingMode } : {}),
-        ...(opts.intervalSec ? { intervalSec: opts.intervalSec } : {}),
-        ...(opts.lookbackDays ? { lookbackDays: opts.lookbackDays } : {}),
-        ...(opts.member ? { memberName: opts.member } : {}),
-        ...(opts.device ? { deviceId: opts.device, deviceName: opts.device } : {})
-      };
+      cfg = { ...cfg, ...daemonOverrides };
     }
 
     if (opts.daemon) {
-      await runUploadDaemon({ config: cfg, cliVersion: CLI_VERSION, configOptions });
+      await runUploadDaemon({
+        config: cfg,
+        cliVersion: CLI_VERSION,
+        configOptions,
+        watchDiskConfig: true,
+        configOverrides: daemonOverrides
+      });
       return;
     }
 

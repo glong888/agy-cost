@@ -7,11 +7,16 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import {
   calibrateRefreshSchedule,
+  configureWorkbenchSync,
+  createPluginBackgroundSyncLoop,
   deleteOfficialReset,
+  disconnectWorkbenchSync,
   formatTextSummary,
+  getWorkbenchSyncStatus,
   queryDashboard,
   recordOfficialReset,
   refreshRates,
+  sanitizeErrorMessage,
   savePreferences
 } from './engine.mjs';
 
@@ -38,9 +43,10 @@ function readAppHtml() {
 }
 
 const DATA_DIR = resolveDataDir();
+const bgSync = createPluginBackgroundSyncLoop();
 
 const server = new McpServer(
-  { name: 'agy-cost_tracker', version: '1.2.0' },
+  { name: 'agy-cost_tracker', version: '1.3.0' },
   { capabilities: { tools: {}, resources: {} } }
 );
 
@@ -122,7 +128,8 @@ server.registerTool(
         to: args?.to || '',
         source: args?.source,
         pricingMode: args?.pricingMode,
-        dataDir: DATA_DIR
+        dataDir: DATA_DIR,
+        runtimeState: bgSync.getRuntimeState()
       });
       return {
         content: [{ type: 'text', text: formatTextSummary(dashboard) }],
@@ -158,7 +165,8 @@ server.registerTool(
         to: args?.to || '',
         source: args?.source,
         pricingMode: args?.pricingMode,
-        dataDir: DATA_DIR
+        dataDir: DATA_DIR,
+        runtimeState: bgSync.getRuntimeState()
       });
       return {
         content: [{ type: 'text', text: formatTextSummary(dashboard) }],
@@ -345,5 +353,169 @@ server.registerTool(
   }
 );
 
+server.registerTool(
+  'get_workbench_sync_status',
+  {
+    title: '获取爱之家同步状态',
+    description: '供前端面板读取当前 AI Workbench 配对状态与插件后台同步状态（不含原始密钥）。',
+    inputSchema: {},
+    _meta: {
+      ui: {
+        visibility: ['app']
+      }
+    }
+  },
+  async () => {
+    try {
+      const status = getWorkbenchSyncStatus({ runtimeState: bgSync.getRuntimeState() });
+      return {
+        content: [{ type: 'text', text: status.configured ? `已接入 ${status.serverOrigin}` : '尚未接入爱之家' }],
+        structuredContent: { ok: true, status }
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: `读取同步状态失败: ${err?.message || String(err)}` }]
+      };
+    }
+  }
+);
+
+server.registerTool(
+  'save_workbench_sync',
+  {
+    title: '保存并验证爱之家同步配置',
+    description: '供前端面板保存 AI Workbench 站址与个人上传密钥（Windows 自动 DPAPI 加密），验证连通后立即上报一次并开启插件内置每 5 分钟后台静默同步。',
+    inputSchema: {
+      serverUrl: z.string().optional(),
+      token: z.string().optional(),
+      source: z.enum(['both', 'desktop', 'cli']).optional(),
+      deviceId: z.string().optional(),
+      autoSync: z.boolean().optional(),
+      disconnect: z.boolean().optional()
+    },
+    _meta: {
+      ui: {
+        visibility: ['app']
+      }
+    }
+  },
+  async (args = {}) => {
+    try {
+      if (args?.disconnect) {
+        const res = await disconnectWorkbenchSync();
+        const status = getWorkbenchSyncStatus({ runtimeState: bgSync.getRuntimeState() });
+        return {
+          content: [{ type: 'text', text: '已解绑爱之家自动同步' }],
+          structuredContent: { ok: true, deleted: res.deleted, status }
+        };
+      }
+      const res = await configureWorkbenchSync({
+        serverUrl: args?.serverUrl,
+        token: args?.token,
+        source: args?.source,
+        deviceId: args?.deviceId,
+        autoSync: args?.autoSync,
+        signal: bgSync.signal,
+        testAndUpload: true,
+        cleanupLegacy: true
+      });
+      const status = getWorkbenchSyncStatus({ runtimeState: bgSync.getRuntimeState() });
+      const legacyNote = res.legacyCleanup?.removed
+        ? `；${res.legacyCleanup.detail}`
+        : (res.legacyCleanup?.error ? `（提示：${res.legacyCleanup.detail}）` : '');
+      return {
+        content: [{
+          type: 'text',
+          text: `已验证并同步至 ${status.serverOrigin}（上报 ${res.bucketsStored} 条用量桶、${res.quotaUpdated} 项额度快照）${legacyNote}`
+        }],
+        structuredContent: {
+          ok: true,
+          uploaded: res.uploaded,
+          bucketsStored: res.bucketsStored,
+          quotaUpdated: res.quotaUpdated,
+          legacyCleanup: res.legacyCleanup,
+          status
+        }
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: sanitizeErrorMessage(err?.message || String(err)) }]
+      };
+    }
+  }
+);
+
+server.registerTool(
+  'sync_workbench_now',
+  {
+    title: '立即同步至爱之家',
+    description: '供前端面板手动立即执行一次 AI Workbench 额度与 15 分钟用量上报。',
+    inputSchema: {},
+    _meta: {
+      ui: {
+        visibility: ['app']
+      }
+    }
+  },
+  async () => {
+    try {
+      const res = await bgSync.tick({ force: true, quiet: false });
+      const status = getWorkbenchSyncStatus({ runtimeState: bgSync.getRuntimeState() });
+      if (!res?.ok) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: sanitizeErrorMessage(res?.error || '同步未能完成，请重试') }],
+          structuredContent: { ok: false, result: res, status }
+        };
+      }
+      return {
+        content: [{
+          type: 'text',
+          text: `同步成功：上传 ${res.bucketsStored ?? 0} 条用量桶、${res.quotaUpdated ?? 0} 项额度快照`
+        }],
+        structuredContent: {
+          ok: true,
+          result: res,
+          status
+        }
+      };
+    } catch (err) {
+      const status = getWorkbenchSyncStatus({ runtimeState: bgSync.getRuntimeState() });
+      return {
+        isError: true,
+        content: [{ type: 'text', text: sanitizeErrorMessage(err?.message || String(err)) }],
+        structuredContent: { ok: false, status }
+      };
+    }
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
+bgSync.start();
+
+let shuttingDown = false;
+function shutdown(exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const forceExit = setTimeout(() => {
+    process.exit(exitCode);
+  }, 600);
+  if (typeof forceExit.unref === 'function') forceExit.unref();
+  Promise.resolve()
+    .then(() => bgSync.stopAndDrain(350))
+    .then(() => server.close())
+    .catch(() => {})
+    .finally(() => {
+      clearTimeout(forceExit);
+      process.exit(exitCode);
+    });
+}
+
+transport.onclose = () => shutdown(0);
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
+process.stdin.on('end', () => shutdown(0));
+process.stdin.on('close', () => shutdown(0));

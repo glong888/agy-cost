@@ -63,7 +63,13 @@ test('setup-upload and set-server persist ai-workbench config and preserve token
     assert.equal(saved.deviceId, 'win-partner-01');
     assert.equal(saved.token, token);
 
-    await main(['--set-server', 'https://aiw.example.com'], { home: dir, env });
+    // Cross-origin --set-server without --keep-token or --token must be rejected
+    await assert.rejects(
+      () => main(['--set-server', 'https://aiw.example.com'], { home: dir, env }),
+      /--keep-token/
+    );
+
+    await main(['--set-server', 'https://aiw.example.com', '--keep-token'], { home: dir, env });
     const switched = readSyncConfig({ home: dir, env });
     assert.equal(switched.protocol, 'ai-workbench');
     assert.equal(switched.serverUrl, 'https://aiw.example.com/api/shared-quota/report');

@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildSchedulePlan } from '../lib/scheduler.mjs';
+import { buildSchedulePlan, cleanupLegacyAgyQuotaSync, installUploadSchedule } from '../lib/scheduler.mjs';
+import { buildInstalledMcpConfig, installAntigravityPlugin } from '../install-plugin.mjs';
 import { runSelfUpdate } from '../lib/updater.mjs';
 
 test('buildSchedulePlan generates cross-platform headless schedule configs cleanly', () => {
@@ -38,13 +39,117 @@ test('buildSchedulePlan generates cross-platform headless schedule configs clean
     cliPath: 'C:\\Users\\u\\agy-cost\\cli.mjs',
     intervalSec: 300,
     home: 'C:\\Users\\u',
-    env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' }
+    env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' },
+    electronRunAsNode: true
   });
   assert.equal(win.kind, 'schtasks');
+  assert.equal(win.engineMode, '3-tier-zero-popup');
   assert.equal(win.minutes, 5);
-  assert.ok(win.ps1Path.endsWith('upload-hidden.ps1'));
-  assert.ok(win.files[0].content.startsWith('\uFEFF'));
-  assert.ok(win.files[0].content.includes('--upload --quiet'));
+  assert.ok(win.schedulerDir.endsWith('scheduler'));
+  assert.equal(win.electronRunAsNode, true);
+  assert.deepEqual(win.files, []);
+});
+
+test('installUploadSchedule on win32 uses 3-tier helper and installAntigravityPlugin embeds resolved node + preserves legacy task until paired', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-sched-plug-'));
+  try {
+    const calls = [];
+    const mockExec = (bin, args) => {
+      calls.push({ bin, args });
+      if (args.includes('install')) return JSON.stringify({ ok: true, engine: 'conhost-headless', minutes: 5 });
+      if (args.includes('cleanup-legacy')) return JSON.stringify({ ok: true, removed: true, taskName: 'AIWorkbenchAgyQuotaSync' });
+      return '';
+    };
+
+    const schedRes = installUploadSchedule({
+      platform: 'win32',
+      nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+      cliPath: 'C:\\Users\\u\\agy-cost\\cli.mjs',
+      intervalSec: 300,
+      home: dir,
+      env: { APPDATA: join(dir, 'roaming'), LOCALAPPDATA: join(dir, 'local') },
+      execFn: mockExec
+    });
+    assert.equal(schedRes.ok, true);
+    assert.equal(schedRes.engine, 'conhost-headless');
+    assert.ok(calls[0].args.includes('-Action') && calls[0].args.includes('install'));
+    assert.ok(calls[0].args.includes('-SchedulerDir'));
+    assert.ok(calls[0].args.includes('-ConfigDir'));
+
+    // Without force and without targetOrigin, cleanup fails closed without invoking helper
+    const callsBeforeNoOrigin = calls.length;
+    const noOriginRes = cleanupLegacyAgyQuotaSync({ platform: 'win32', home: dir, env: {}, execFn: mockExec });
+    assert.equal(noOriginRes.removed, false);
+    assert.equal(calls.length, callsBeforeNoOrigin);
+
+    const legacy = cleanupLegacyAgyQuotaSync({ platform: 'win32', home: dir, env: {}, force: true, execFn: mockExec });
+    assert.equal(legacy.removed, true);
+    assert.equal(legacy.error, null);
+
+    // Same-origin guard: legacy config pointing to another site must NOT be removed
+    const legacyCfgPath = join(dir, 'legacy-cfg.json');
+    writeFileSync(legacyCfgPath, JSON.stringify({
+      workbenchUrl: 'https://other-team.example.com',
+      deviceId: 'win-legacy.host'
+    }));
+    const callsBeforeDiff = calls.length;
+    const diffRes = cleanupLegacyAgyQuotaSync({
+      platform: 'win32',
+      home: dir,
+      env: { AIW_SHARED_QUOTA_CONFIG: legacyCfgPath },
+      targetOrigin: 'https://ai.ximulong.cn',
+      execFn: mockExec
+    });
+    assert.equal(diffRes.removed, false);
+    assert.equal(diffRes.skippedDifferentOrigin, true);
+    assert.equal(calls.length, callsBeforeDiff);
+
+    // Same-origin legacy config IS removed cleanly
+    const sameRes = cleanupLegacyAgyQuotaSync({
+      platform: 'win32',
+      home: dir,
+      env: { AIW_SHARED_QUOTA_CONFIG: legacyCfgPath },
+      targetOrigin: 'https://other-team.example.com',
+      execFn: mockExec
+    });
+    assert.equal(sameRes.removed, true);
+
+    // Real cleanup error must be surfaced instead of silently returning removed: false
+    const legacyErr = cleanupLegacyAgyQuotaSync({
+      platform: 'win32',
+      home: dir,
+      env: {},
+      force: true,
+      execFn: () => { throw new Error('Access denied'); }
+    });
+    assert.equal(legacyErr.removed, false);
+    assert.ok(legacyErr.error.includes('Access denied'));
+
+    const mcp = buildInstalledMcpConfig(
+      { mcpServers: { tracker: { command: 'node', args: ['a.mjs'] } } },
+      { nodeBin: 'C:\\Users\\u\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe', electronRunAsNode: true }
+    );
+    assert.equal(mcp.mcpServers.tracker.command, 'C:\\Users\\u\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe');
+    assert.equal(mcp.mcpServers.tracker.env.ELECTRON_RUN_AS_NODE, '1');
+
+    // Default installAntigravityPlugin preserves active legacy task until pairing succeeds
+    const callsBeforeInstall = calls.length;
+    const inst = installAntigravityPlugin({
+      home: dir,
+      platform: 'win32',
+      nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+      electronRunAsNode: false,
+      execFn: mockExec
+    });
+    assert.equal(inst.ok, true);
+    assert.equal(inst.legacyCleanup.removed, false);
+    assert.equal(calls.length, callsBeforeInstall);
+    const writtenMcp = JSON.parse(readFileSync(join(inst.destDir, 'mcp_config.json'), 'utf8'));
+    assert.equal(writtenMcp.mcpServers.tracker.command, 'C:\\Program Files\\nodejs\\node.exe');
+    assert.equal(writtenMcp.mcpServers.tracker.env, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('runSelfUpdate updates clean git clones via ff-only pull and refuses overwrite when local tree is dirty', async () => {
