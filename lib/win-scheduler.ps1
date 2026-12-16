@@ -7,6 +7,9 @@
   [string]$CliPath = '',
   [string]$ConfigDir = '',
   [string]$CacheDir = '',
+  [string]$AGY_COST_QUOTA_STATE = '',
+  [string]$AGY_COST_AGY_BIN = '',
+  [string]$AGY_COST_CLI_USAGE = '',
   [switch]$ElectronRunAsNode,
   [int]$IntervalMinutes = 5
 )
@@ -312,6 +315,10 @@ function Build-UploadRunnerPs1([string]$NodeExe, [string]$CliJs, [string]$CfgDir
   $lines.Add('$cliPath = & $dec "' + $cliB64 + '"')
   if ($CfgDir) { $lines.Add('$env:AGY_COST_CONFIG_DIR = & $dec "' + $cfgB64 + '"') }
   if ($CchDir) { $lines.Add('$env:AGY_COST_CACHE_DIR = & $dec "' + $cacheB64 + '"') }
+  foreach ($key in @('AGY_COST_QUOTA_STATE', 'AGY_COST_AGY_BIN', 'AGY_COST_CLI_USAGE')) {
+    $value = Get-Variable -Name $key -ValueOnly
+    if ($value) { $lines.Add('$env:' + $key + ' = & $dec "' + (ConvertTo-Utf8Base64 $value) + '"') }
+  }
   if ($AsNode) { $lines.Add('$env:ELECTRON_RUN_AS_NODE = "1"') }
   $lines.Add('& $nodeBin --no-warnings=ExperimentalWarning $cliPath --upload --quiet')
   return ($lines.ToArray() -join "`r`n") + "`r`n"

@@ -25,17 +25,24 @@
   "version": 1,
   "deviceId": "linux-workstation",
   "sampledAt": "2026-12-04T02:30:00.000Z",
+  "collection": { "usage": "ok", "cli": "ok", "5h": "observed", "weekly": "observed" },
   "quota": [
     {
       "modelPool": "gemini",
       "windowKind": "5h",
       "remainingPercent": 80.13,
+      "observedAt": "2026-12-04T02:29:55.000Z",
+      "source": "agy-cli-usage",
+      "resetEstimated": false,
       "resetAt": "2026-12-04T05:02:23.000Z"
     },
     {
       "modelPool": "gemini",
       "windowKind": "weekly",
       "remainingPercent": 44.0,
+      "observedAt": "2026-12-04T02:29:55.000Z",
+      "source": "agy-cli-usage",
+      "resetEstimated": false,
       "resetAt": "2026-12-08T06:04:40.000Z"
     }
   ],
@@ -57,7 +64,9 @@
 ### 3. 关键约束
 
 - **`buckets`**：按 `billedAt = timestampMs + durationMs` 向下取整到 15 分钟边界（`bucketStartMs % 900000 === 0`），按 `(bucketStartMs, modelPool, model)` 聚合最近 8 天（可配 `--days 1..30`），最多 1500 桶、载荷不超过 500 KB；服务端按统一正式标准价 (`standard`) 重算并幂等 `UPSERT`。
-- **`quota`**：同时融合本机 CLI 状态栏 `/tmp/agy-cost-quota-state.json` 与桌面端 `agy-powertools/quota-samples.json`（`checkpoints.at(-1).fraction`），自动剔除未触发重置时间（如 `resetTimeMs = 0`）与过期本地缓存（CLI > 15 分钟、Powertools > 60 分钟），避免误覆盖其他成员的新快照。
+- **`quota`**：官方 `agy usage --json` 成功时以查询结果为准。备用数据来自 CLI 状态栏（最多 60 分钟）和 PowerTools 当前账号的 `accounts.json`、`quota-snapshots.json`、`quota-samples.json`（最多 120 分钟）。拒绝无采样时间、过期、未知周期或非百分比的数据。100% 且没有倒计时时仅估算窗口截止点，标记 `resetEstimated=true`。
+- **`observedAt`** 保留每个额度窗口的观测时间，报告的 `sampledAt` 用于用量和心跳。`collection` 只携带状态枚举，`usage=partial` 时跳过用量替换。网站按窗口返回 `quotaResults`，`active` 表示已更新，`unchanged` 表示仍生效，`archived` 和 `ignored` 均不能用于迁移确认。
+- **兼容性**：网站仍接受旧版 v1。遇到旧站明确拒绝新格式时，仅重试一次旧格式，保留用量和本次官方实时查询且重置时间明确的窗口，旧站回执不能用于迁移确认。
 - **心跳策略**：每 5 分钟定时上报均会向服务端同步（仅保留 60 秒防连点保护），保证成员在线状态持续处于「已同步」。
 
 ---

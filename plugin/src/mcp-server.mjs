@@ -46,7 +46,7 @@ const DATA_DIR = resolveDataDir();
 const bgSync = createPluginBackgroundSyncLoop();
 
 const server = new McpServer(
-  { name: 'agy-cost_tracker', version: '1.3.0' },
+  { name: 'agy-cost_tracker', version: '1.4.0' },
   { capabilities: { tools: {}, resources: {} } }
 );
 
@@ -427,7 +427,7 @@ server.registerTool(
       return {
         content: [{
           type: 'text',
-          text: `已验证并同步至 ${status.serverOrigin}（上报 ${res.bucketsStored} 条用量桶、${res.quotaUpdated} 项额度快照）${legacyNote}`
+          text: `已连接 ${status.serverOrigin}，写入 ${res.bucketsStored} 个用量桶，更新 ${res.quotaUpdated} 项额度${legacyNote}`
         }],
         structuredContent: {
           ok: true,
@@ -473,7 +473,7 @@ server.registerTool(
       return {
         content: [{
           type: 'text',
-          text: `同步成功：上传 ${res.bucketsStored ?? 0} 条用量桶、${res.quotaUpdated ?? 0} 项额度快照`
+          text: `网站已接收，写入 ${res.bucketsStored ?? 0} 个用量桶，更新 ${res.quotaUpdated ?? 0} 项额度`
         }],
         structuredContent: {
           ok: true,

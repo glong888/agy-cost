@@ -31,6 +31,7 @@ const REQUIRED_STAGED_FILES = [
   'install-plugin.mjs',
   'package.json',
   join('lib', 'dashboard-engine.mjs'),
+  join('lib', 'official-quota.mjs'),
   join('lib', 'workbench-sync.mjs'),
   join('lib', 'scheduler.mjs'),
   join('plugin', 'plugin.json'),
@@ -211,7 +212,7 @@ if (isEntrypoint) {
       const res = installAntigravityPlugin({ rootDir: effectiveRoot });
       console.log(`已安装 / 同步 Antigravity 插件 -> ${res.destDir}`);
       console.log(`MCP 运行时: ${res.nodeCommand}${res.electronRunAsNode ? ' (ELECTRON_RUN_AS_NODE=1)' : ''}`);
-      console.log('下一步: 打开或重启 Antigravity -> 左侧栏「费用对账」-> 在顶部「同步到爱之家」粘贴个人密钥 aiw_sq_... 即可自动同步（验证通过后自动清理同站旧定时任务）。');
+      console.log('打开或重启 Antigravity，在「费用对账」顶部粘贴爱之家个人密钥。请核对 agy CLI 已登录同一账号，或选择仅桌面端使用 PowerTools 快照。');
     }
   } catch (err) {
     console.error(`插件安装失败: ${err?.message || String(err)}`);

@@ -207,7 +207,7 @@ test('migration preserves a same-site legacy task until both Gemini quota window
     const unitDir = join(home, 'config', 'systemd', 'user');
     const legacyTimer = join(unitDir, 'aiw-agy-quota-sync.timer');
     const serverUrl = 'https://workbench.example.com';
-    const nowMs = 1_800_000_000_000;
+    const nowMs = Date.now();
     mkdirSync(unitDir, { recursive: true });
     writeFileSync(legacyTimer, 'fixture');
     writeFileSync(legacyPath, JSON.stringify({ workbenchUrl: serverUrl, deviceId: 'legacy-device' }));
@@ -222,7 +222,8 @@ test('migration preserves a same-site legacy task until both Gemini quota window
     const reportWith = quotaUpdated => async (_url, init) => {
       const body = JSON.parse(init.body);
       assert.equal(body.deviceId, 'legacy-device');
-      return Response.json({ status: 'stored', bucketsStored: body.buckets.length, quotaUpdated }, { status: 201 });
+      const quotaResults = body.quota.map(({ modelPool, windowKind }, i) => ({ modelPool, windowKind, status: i < quotaUpdated ? 'active' : 'archived' }));
+      return Response.json({ status: 'stored', bucketsStored: body.buckets.length, quotaUpdated, quotaResults }, { status: 201 });
     };
     const paired = await configureWorkbenchSync({
       ...options, serverUrl, token: `aiw_sq_${'A'.repeat(43)}`, nowMs, fetcher: reportWith(0)
@@ -244,7 +245,7 @@ test('migration preserves a same-site legacy task until both Gemini quota window
     assert.equal(commands.length, 0);
 
     await runWorkbenchSyncNow({ ...options, nowMs: nowMs + 600_000, fetcher: reportWith(2) });
-    assert.equal((await cleanupVerifiedLegacyTask(options)).removed, true);
+    assert.ok(commands.some(([, args]) => args.includes('disable')), 'retry migration on the first confirmed sync');
     assert.equal(existsSync(legacyTimer), false);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -272,6 +273,7 @@ test('buildAiWorkbenchReport emits strict schema, filters invalid/stale quota, a
         status: 'stored',
         bucketsStored: body.buckets.length,
         quotaUpdated: body.quota.length,
+        quotaResults: body.quota.map(({ modelPool, windowKind }) => ({ modelPool, windowKind, status: 'active' })),
         sampledAt: body.sampledAt
       }));
     });
@@ -330,16 +332,17 @@ test('buildAiWorkbenchReport emits strict schema, filters invalid/stale quota, a
     });
 
     const { report } = buildAiWorkbenchReport({ config, home, env, tempDir: dir, nowMs });
-    assert.deepEqual(Object.keys(report).sort(), ['buckets', 'deviceId', 'quota', 'sampledAt', 'version']);
+    assert.deepEqual(Object.keys(report).sort(), ['buckets', 'collection', 'deviceId', 'quota', 'sampledAt', 'version']);
     assert.equal(report.version, 1);
     assert.equal(report.deviceId, 'linux-dev-1');
     assert.equal(report.quota.length, 3);
-    assert.ok(report.quota.every(q => Object.keys(q).sort().join(',') === 'modelPool,remainingPercent,resetAt,windowKind'));
+    assert.ok(report.quota.every(q => Object.keys(q).sort().join(',') === 'modelPool,observedAt,remainingPercent,resetAt,resetEstimated,source,windowKind'));
     assert.ok(report.quota.some(q => q.modelPool === 'gemini' && q.windowKind === '5h' && q.remainingPercent === 80.25));
     assert.ok(report.quota.some(q => q.modelPool === 'gemini' && q.windowKind === 'weekly' && q.remainingPercent === 65));
     const argonSnap = report.quota.find(q => q.modelPool === 'argon' && q.windowKind === '5h');
     assert.ok(argonSnap);
     assert.equal(argonSnap.remainingPercent, 100);
+    assert.equal(argonSnap.resetEstimated, true);
     assert.ok(Date.parse(argonSnap.resetAt) > nowMs);
     assert.ok(!report.quota.some(q => q.modelPool === 'claude'));
 

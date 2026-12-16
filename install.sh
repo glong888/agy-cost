@@ -6,8 +6,13 @@ BIN_DIR="${HOME}/.local/bin"
 APP_DIR="$REPO_DIR"
 NEED_STAGE=0
 
-if [[ ! -d "$REPO_DIR/.git" ]]; then
-  APP_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/agy-cost/app"
+if [[ ! -e "$REPO_DIR/.git" ]]; then
+  DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}"
+  APP_DIR="$DATA_DIR/agy-cost/app"
+  # Older CLI installs linked the data root directly to a development checkout.
+  if [[ -L "$DATA_DIR/agy-cost" ]]; then
+    APP_DIR="$DATA_DIR/agy-cost-runtime/app"
+  fi
   NEED_STAGE=1
 fi
 
@@ -35,7 +40,7 @@ fi
 echo ""
 echo "下一步（推荐 · 零黑框界面配对）:"
 echo "  1. 打开或重启 Antigravity，在左侧栏点击「费用对账」"
-echo "  2. 在顶部「同步到爱之家」卡片粘贴网站生成的 aiw_sq_... 密钥即可每 5 分钟自动同步（验证通过后自动清理旧定时任务）"
+echo "  2. 登录同一账号的 agy 1.5.22+，在「同步到爱之家」粘贴个人密钥。可运行 agy usage --json 核对官方额度。"
 echo ""
 echo "可选命令行:"
 echo "  agy-cost --cycle                                         # 本轮周刷新用量"
