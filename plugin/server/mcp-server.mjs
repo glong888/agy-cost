@@ -36697,7 +36697,7 @@ function readAppHtml() {
 var DATA_DIR = resolveDataDir();
 var bgSync = createPluginBackgroundSyncLoop();
 var server = new McpServer(
-  { name: "agy-cost_tracker", version: "1.3.0" },
+  { name: "agy-cost_tracker", version: "1.4.0" },
   { capabilities: { tools: {}, resources: {} } }
 );
 server.registerResource(
@@ -37049,7 +37049,7 @@ server.registerTool(
       return {
         content: [{
           type: "text",
-          text: `\u5DF2\u9A8C\u8BC1\u5E76\u540C\u6B65\u81F3 ${status.serverOrigin}\uFF08\u4E0A\u62A5 ${res.bucketsStored} \u6761\u7528\u91CF\u6876\u3001${res.quotaUpdated} \u9879\u989D\u5EA6\u5FEB\u7167\uFF09${legacyNote}`
+          text: `\u5DF2\u8FDE\u63A5 ${status.serverOrigin}\uFF0C\u5199\u5165 ${res.bucketsStored} \u4E2A\u7528\u91CF\u6876\uFF0C\u66F4\u65B0 ${res.quotaUpdated} \u9879\u989D\u5EA6${legacyNote}`
         }],
         structuredContent: {
           ok: true,
@@ -37094,7 +37094,7 @@ server.registerTool(
       return {
         content: [{
           type: "text",
-          text: `\u540C\u6B65\u6210\u529F\uFF1A\u4E0A\u4F20 ${res.bucketsStored ?? 0} \u6761\u7528\u91CF\u6876\u3001${res.quotaUpdated ?? 0} \u9879\u989D\u5EA6\u5FEB\u7167`
+          text: `\u7F51\u7AD9\u5DF2\u63A5\u6536\uFF0C\u5199\u5165 ${res.bucketsStored ?? 0} \u4E2A\u7528\u91CF\u6876\uFF0C\u66F4\u65B0 ${res.quotaUpdated ?? 0} \u9879\u989D\u5EA6`
         }],
         structuredContent: {
           ok: true,

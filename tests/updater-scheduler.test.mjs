@@ -136,6 +136,7 @@ test('installUploadSchedule on win32 uses 3-tier helper and installAntigravityPl
     const callsBeforeInstall = calls.length;
     const inst = installAntigravityPlugin({
       home: dir,
+      env: {},
       platform: 'win32',
       nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
       electronRunAsNode: false,

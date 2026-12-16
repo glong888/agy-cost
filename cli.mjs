@@ -48,6 +48,7 @@ import {
 import {
   bumpSyncConfigEpoch,
   cleanupVerifiedLegacyTask,
+  runWorkbenchSyncNow,
   saveSyncConfigLocked,
   snapshotSyncConfigVersion,
   withSyncConfigLock
@@ -130,7 +131,7 @@ const HELP_TEXT = `agy-cost v${CLI_VERSION} — Antigravity CLI & Desktop 用量
   --device <名称>        配合 --setup-upload 自定义设备标识
   --days <天数>          ai-workbench 模式回溯补传天数（默认 ${DEFAULT_LOOKBACK_DAYS} 天，范围 1~30）
   --interval <秒>        上报间隔秒数（默认 ${DEFAULT_UPLOAD_INTERVAL_SEC} 秒，范围 30~86400）
-  --upload               立即计算并上传本机团队用量快照（可配 --dry-run / --force / --quiet）
+  --upload               查询官方额度并上传用量（--dry-run 仅读本地缓存，--force 强制刷新）
   --dry-run              仅预览上传 JSON 载荷，不发起网络请求
   --force                忽略短时去重缓存，强制上传一次
   -q, --quiet            静默模式（定时任务断网或 SSH 隧道未开时静默跳过，退出码 0）
@@ -727,6 +728,12 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       }
       if (state.lastUploadedAtMs) {
         console.log(`最近上传: ${fmtLocalTime(state.lastUploadedAtMs)} | 状态: ${state.lastStatus}${state.lastError ? ` (${state.lastError})` : ''}`);
+        if (state.lastCollection) {
+          const c = state.lastCollection;
+          console.log(`采集: usage=${c.usage}, CLI=${c.cli}, 5h=${c['5h']}, weekly=${c.weekly}`);
+          for (const w of state.lastWindows || []) console.log(`${w.windowKind} ${w.remainingPercent}% ${w.source} ${w.observedAt} ${w.status}`);
+          if (state.legacyServer) console.log('网站仅支持旧协议，请升级网站以启用逐窗口确认。');
+        }
       } else if (state.lastAttemptAtMs && state.lastError) {
         console.log(`最近尝试: ${fmtLocalTime(state.lastAttemptAtMs)} | 状态: ${state.lastStatus} (${state.lastError})`);
       } else {
@@ -761,7 +768,7 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       if (legacy.removed && legacy.detail) console.log(legacy.detail);
       else if (legacy.error && legacy.detail) console.warn(`警告: ${legacy.detail}`);
       else if (!legacy.verified && legacy.isAiw) {
-        console.log('提示: 旧版任务会保留到爱之家确认收到 Gemini 的 5 小时和周额度快照。确认本机两项额度可读后，运行 agy-cost --upload，再重新运行 agy-cost --install-schedule。');
+        console.log('提示: 同站旧任务暂时保留。新版网站确认 Gemini 双窗口生效或连续两次确认官方仅返回周额度后再迁移。');
       }
     } else {
       process.exitCode = 1;
@@ -836,11 +843,26 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
         cliVersion: CLI_VERSION,
         configOptions,
         watchDiskConfig: true,
+        syncWorkbench: runWorkbenchSyncNow,
         configOverrides: daemonOverrides
       });
       return;
     }
 
+    if (!opts.dryRun && cfg.protocol === 'ai-workbench') {
+      const result = await runWorkbenchSyncNow({ ...configOptions, cli: true, nowMs, overrides: daemonOverrides,
+        manual: !opts.quiet || opts.force, force: opts.force, quiet: opts.quiet });
+      if (opts.json) console.log(JSON.stringify(result, null, 2));
+      else if (!opts.quiet) {
+        if (result.status === 'uploaded') {
+          const c = result.uploadState.lastCollection;
+          console.log(`上报成功 (HTTP ${result.httpStatus})：入库 ${result.bucketsStored} 桶，更新 ${result.quotaUpdated} 项额度。用量 ${c.usage}，CLI ${c.cli}，5h ${c['5h']}，周 ${c.weekly}`);
+          if (result.uploadState.legacyServer) console.log('网站使用旧协议，仅上传用量和本次实时查询的有效额度。');
+        } else console.log(`本次未上传：${result.status}`);
+      }
+      if (result.status === 'error') process.exitCode = 1;
+      return result;
+    }
     const built = buildUploadReport({
       config: cfg,
       cliVersion: CLI_VERSION,
@@ -870,16 +892,6 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
       return res;
     } else if (res.status === 'offline-skipped') {
       console.log(`跳过上报（服务器暂不可达）: ${res.error}`);
-    } else if (cfg.protocol === 'ai-workbench') {
-      if (res.status === 'skipped-unchanged') {
-        console.log(`跳过上报（60 秒内已同步相同快照，15m 桶 ${report.buckets.length} 条）`);
-      } else {
-        const stored = res.responseBody?.bucketsStored ?? report.buckets.length;
-        const quotaUp = res.responseBody?.quotaUpdated ?? report.quota.length;
-        console.log(
-          `上报成功 (HTTP ${res.httpStatus}): 15m 桶 ${report.buckets.length} 条 (入库 ${stored}) | 总池快照 ${report.quota.length} 项 (更新 ${quotaUp}) -> ${cfg.serverUrl}`
-        );
-      }
     } else if (res.status === 'skipped-unchanged') {
       console.log(`跳过上报（用量未变化且在心跳间隔内），周=$${report.windows.weekly.costUsd.toFixed(2)}`);
     } else {
@@ -991,6 +1003,7 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
 
   if (!hasExplicitRange) {
     const cycle5h = resolveRefreshCycle('5h', desktopDir, pluginDataDir, nowMs, null, {
+      home, source: opts.source,
       adHocResetMs,
       persistCache: false,
       env
@@ -1026,6 +1039,7 @@ export async function main(argv = process.argv.slice(2), { home = homedir(), env
   if ((opts.preset === 'cycle' || opts.preset === 'cycle5h' || opts.preset === 'prev_cycle') && !opts.from && !opts.to) {
     const wk = opts.preset === 'cycle5h' ? '5h' : 'weekly';
     const cycle = resolveRefreshCycle(wk, desktopDir, pluginDataDir, nowMs, null, {
+      home, source: opts.source,
       adHocResetMs,
       persistCache: false,
       env
