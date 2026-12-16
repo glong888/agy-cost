@@ -10,6 +10,7 @@
   [string]$AGY_COST_QUOTA_STATE = '',
   [string]$AGY_COST_AGY_BIN = '',
   [string]$AGY_COST_CLI_USAGE = '',
+  [string]$AGY_COST_LOCAL_HTTPS_PROXY = '',
   [switch]$ElectronRunAsNode,
   [int]$IntervalMinutes = 5
 )
@@ -315,7 +316,7 @@ function Build-UploadRunnerPs1([string]$NodeExe, [string]$CliJs, [string]$CfgDir
   $lines.Add('$cliPath = & $dec "' + $cliB64 + '"')
   if ($CfgDir) { $lines.Add('$env:AGY_COST_CONFIG_DIR = & $dec "' + $cfgB64 + '"') }
   if ($CchDir) { $lines.Add('$env:AGY_COST_CACHE_DIR = & $dec "' + $cacheB64 + '"') }
-  foreach ($key in @('AGY_COST_QUOTA_STATE', 'AGY_COST_AGY_BIN', 'AGY_COST_CLI_USAGE')) {
+  foreach ($key in @('AGY_COST_QUOTA_STATE', 'AGY_COST_AGY_BIN', 'AGY_COST_CLI_USAGE', 'AGY_COST_LOCAL_HTTPS_PROXY')) {
     $value = Get-Variable -Name $key -ValueOnly
     if ($value) { $lines.Add('$env:' + $key + ' = & $dec "' + (ConvertTo-Utf8Base64 $value) + '"') }
   }

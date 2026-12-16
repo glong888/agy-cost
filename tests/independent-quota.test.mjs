@@ -8,6 +8,8 @@ import { buildAiWorkbenchReport, prepareUploadReport, uploadTeamQuotaReport } fr
 import { inspectQuotaSources } from '../lib/cycle-state.mjs';
 import { saveSyncConfig } from '../lib/sync-config.mjs';
 import { main } from '../cli.mjs';
+import { buildSchedulePlan } from '../lib/scheduler.mjs';
+import { buildInstalledMcpConfig } from '../install-plugin.mjs';
 
 const nowMs = Date.now();
 const hour = 3600_000;
@@ -16,6 +18,24 @@ const config = { deviceId: 'fixture', protocol: 'ai-workbench', serverUrl: 'http
 const bucket = (window, remainingFraction, sampledAtMs = nowMs) => ({ pool: 'gemini', bucketId: `gemini-${window}`, window, remainingFraction, sampledAtMs, resetTimeMs });
 const response = buckets => ({ stdout: JSON.stringify({ command: { name: 'usage', data: { groups: [{ name: 'Gemini Models', buckets }] } } }) });
 const week = { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.4136, reset_time: new Date(resetTimeMs).toISOString() };
+
+test('headless CLI queries inherit a plain local listener, never remote or authenticated proxies', async t => {
+  const opts = setup(t);
+  const proxy = 'http://127.0.0.1:7890';
+  const plan = value => buildSchedulePlan({ platform: 'linux', home: opts.home, cliPath: 'fixture', env: { HTTPS_PROXY: value } });
+  assert.ok(plan(proxy).files[0].content.includes(`AGY_COST_LOCAL_HTTPS_PROXY=${proxy}`));
+  for (const value of ['http://other.invalid:3111', 'http://user:secret@localhost:9876', proxy + '/private', proxy + '?param=1']) {
+    assert.ok(!plan(value).files[0].content.includes('AGY_COST_LOCAL_HTTPS_PROXY'));
+  }
+  const { tracker } = buildInstalledMcpConfig({}, { env: { https_proxy: proxy } }).mcpServers;
+  const env = { ...opts.env, ...tracker.env };
+  const result = await queryOfficialQuota({ ...opts, env, run: async (_bin, _args, options) => {
+    assert.equal(options.env.HTTPS_PROXY, proxy);
+    return response([week]);
+  } });
+  assert.equal(result.status, 'ok');
+  assert.ok(!env.HTTPS_PROXY);
+});
 function setup(t) {
   const home = mkdtempSync(join(tmpdir(), 'agy-standalone-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));

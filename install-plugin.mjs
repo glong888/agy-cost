@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJson } from './lib/atomic-fs.mjs';
+import { localUsageProxy } from './lib/official-quota.mjs';
 
 const ROOT_DIR = dirname(fileURLToPath(import.meta.url));
 const APP_STAGE_FILES = [
@@ -118,6 +119,7 @@ export function stageStandaloneApp({ rootDir = ROOT_DIR, targetDir } = {}) {
 
 export function buildInstalledMcpConfig(templateConfig, {
   nodeBin = process.execPath,
+  env = process.env,
   electronRunAsNode = Boolean(process.versions?.electron)
 } = {}) {
   const parsed = templateConfig && typeof templateConfig === 'object'
@@ -137,6 +139,8 @@ export function buildInstalledMcpConfig(templateConfig, {
       };
   const resolvedCommand = String(nodeBin || 'node').trim() || 'node';
   tracker.command = resolvedCommand;
+  const proxy = localUsageProxy(env);
+  if (proxy) tracker.env = { ...tracker.env, AGY_COST_LOCAL_HTTPS_PROXY: proxy };
   if (electronRunAsNode) {
     tracker.env = { ...(tracker.env || {}), ELECTRON_RUN_AS_NODE: '1' };
   }
@@ -147,6 +151,7 @@ export function buildInstalledMcpConfig(templateConfig, {
 export function installAntigravityPlugin({
   rootDir = ROOT_DIR,
   home = homedir(),
+  env = process.env,
   nodeBin = process.execPath,
   electronRunAsNode = Boolean(process.versions?.electron)
 } = {}) {
@@ -171,7 +176,7 @@ export function installAntigravityPlugin({
   cpSync(join(srcPluginDir, 'plugin.json'), join(destDir, 'plugin.json'), { force: true });
 
   const templateMcp = JSON.parse(readFileSync(join(srcPluginDir, 'mcp_config.json'), 'utf8'));
-  const installedMcp = buildInstalledMcpConfig(templateMcp, { nodeBin, electronRunAsNode });
+  const installedMcp = buildInstalledMcpConfig(templateMcp, { nodeBin, electronRunAsNode, env });
   // Atomic replacement prevents Antigravity from reading truncated/partial mcp_config.json during reinstalls.
   atomicWriteJson(join(destDir, 'mcp_config.json'), installedMcp, { pretty: true });
 
