@@ -7,6 +7,7 @@ import { queryOfficialQuota } from '../lib/official-quota.mjs';
 import { buildAiWorkbenchReport, prepareUploadReport, uploadTeamQuotaReport } from '../lib/uploader.mjs';
 import { inspectQuotaSources } from '../lib/cycle-state.mjs';
 import { saveSyncConfig } from '../lib/sync-config.mjs';
+import { runWorkbenchSyncNow } from '../lib/workbench-sync.mjs';
 import { main } from '../cli.mjs';
 import { buildSchedulePlan } from '../lib/scheduler.mjs';
 import { buildInstalledMcpConfig } from '../install-plugin.mjs';
@@ -43,6 +44,23 @@ function setup(t) {
   return { home, tempDir: home, nowMs, env, config, ratesOverride: [] };
 }
 function write(path, data) { writeFileSync(path, JSON.stringify(data), { mode: 0o600 }); }
+
+test('scheduled sync spawns the quota command without an AbortSignal and submits the observed window', async t => {
+  const opts = { ...setup(t), platform: 'linux' };
+  // Use the running Node executable as the CLI and its first argument as a script.
+  writeFileSync(join(opts.home, 'usage'), `if (process.argv[2] !== '--json') process.exit(1);\nprocess.stdout.write(${JSON.stringify(response([week]).stdout)});\n`);
+  saveSyncConfig(config, opts);
+  let submitted;
+  const sync = await runWorkbenchSyncNow({ ...opts, force: false, quiet: true, fetcher: async (_, init) => {
+    submitted = JSON.parse(init.body);
+    return Response.json({ status: 'stored', bucketsStored: 0, quotaUpdated: 1,
+      quotaResults: [{ modelPool: 'gemini', windowKind: 'weekly', status: 'active' }] }, { status: 201 });
+  } });
+  assert.equal(sync.status, 'uploaded');
+  assert.equal(submitted.collection.cli, 'ok');
+  assert.equal(submitted.quota[0].source, 'agy-cli-usage');
+  assert.equal(submitted.quota[0].remainingPercent, 41.36);
+});
 
 test('official CLI works without PowerTools and a weekly-only response cannot resurrect a cached short window', async t => {
   const opts = setup(t);
