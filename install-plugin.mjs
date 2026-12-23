@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJson } from './lib/atomic-fs.mjs';
+import { localUsageProxy } from './lib/official-quota.mjs';
 
 const ROOT_DIR = dirname(fileURLToPath(import.meta.url));
 const APP_STAGE_FILES = [
@@ -31,6 +32,7 @@ const REQUIRED_STAGED_FILES = [
   'install-plugin.mjs',
   'package.json',
   join('lib', 'dashboard-engine.mjs'),
+  join('lib', 'official-quota.mjs'),
   join('lib', 'workbench-sync.mjs'),
   join('lib', 'scheduler.mjs'),
   join('plugin', 'plugin.json'),
@@ -117,6 +119,7 @@ export function stageStandaloneApp({ rootDir = ROOT_DIR, targetDir } = {}) {
 
 export function buildInstalledMcpConfig(templateConfig, {
   nodeBin = process.execPath,
+  env = process.env,
   electronRunAsNode = Boolean(process.versions?.electron)
 } = {}) {
   const parsed = templateConfig && typeof templateConfig === 'object'
@@ -136,6 +139,8 @@ export function buildInstalledMcpConfig(templateConfig, {
       };
   const resolvedCommand = String(nodeBin || 'node').trim() || 'node';
   tracker.command = resolvedCommand;
+  const proxy = localUsageProxy(env);
+  if (proxy) tracker.env = { ...tracker.env, AGY_COST_LOCAL_HTTPS_PROXY: proxy };
   if (electronRunAsNode) {
     tracker.env = { ...(tracker.env || {}), ELECTRON_RUN_AS_NODE: '1' };
   }
@@ -146,6 +151,7 @@ export function buildInstalledMcpConfig(templateConfig, {
 export function installAntigravityPlugin({
   rootDir = ROOT_DIR,
   home = homedir(),
+  env = process.env,
   nodeBin = process.execPath,
   electronRunAsNode = Boolean(process.versions?.electron)
 } = {}) {
@@ -170,7 +176,7 @@ export function installAntigravityPlugin({
   cpSync(join(srcPluginDir, 'plugin.json'), join(destDir, 'plugin.json'), { force: true });
 
   const templateMcp = JSON.parse(readFileSync(join(srcPluginDir, 'mcp_config.json'), 'utf8'));
-  const installedMcp = buildInstalledMcpConfig(templateMcp, { nodeBin, electronRunAsNode });
+  const installedMcp = buildInstalledMcpConfig(templateMcp, { nodeBin, electronRunAsNode, env });
   // Atomic replacement prevents Antigravity from reading truncated/partial mcp_config.json during reinstalls.
   atomicWriteJson(join(destDir, 'mcp_config.json'), installedMcp, { pretty: true });
 
@@ -211,7 +217,7 @@ if (isEntrypoint) {
       const res = installAntigravityPlugin({ rootDir: effectiveRoot });
       console.log(`已安装 / 同步 Antigravity 插件 -> ${res.destDir}`);
       console.log(`MCP 运行时: ${res.nodeCommand}${res.electronRunAsNode ? ' (ELECTRON_RUN_AS_NODE=1)' : ''}`);
-      console.log('下一步: 打开或重启 Antigravity -> 左侧栏「费用对账」-> 在顶部「同步到爱之家」粘贴个人密钥 aiw_sq_... 即可自动同步（验证通过后自动清理同站旧定时任务）。');
+      console.log('打开或重启 Antigravity，在「费用对账」顶部粘贴爱之家个人密钥。请核对 agy CLI 已登录同一账号，或选择仅桌面端使用 PowerTools 快照。');
     }
   } catch (err) {
     console.error(`插件安装失败: ${err?.message || String(err)}`);

@@ -12,6 +12,7 @@ import {
   summarizeWindow
 } from '../cli.mjs';
 import { readSyncConfig } from '../lib/sync-config.mjs';
+import { createPricingStore } from '../lib/pricing.mjs';
 
 test('parseCliArgs defaults to standard pricing and parses upload/update flags', () => {
   const def = parseCliArgs([]);
@@ -151,6 +152,20 @@ test('summarizeWindow matches Powertools standard rates and billedAt pool clippi
   });
   assert.equal(pooled.requests, 1);
   assert.equal(pooled.costUsd, 3);
+
+  // Unversioned Gemini 1.6+ labels (Neon, Carbon, Helium, Hydrogen) and Orchestrator (Helium)
+  const defaultRates = createPricingStore(join(tmpdir(), 'agy-cost-nonexistent-pricing-dir')).get().rates;
+  const unversionedEvents = [
+    { id: 'u1', model: 'Gemini Neon (XHigh)', timestampMs: 1000, billedAt: 1000, inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 0 },
+    { id: 'u2', model: 'Gemini Carbon (High)', timestampMs: 1000, billedAt: 1000, inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 0 },
+    { id: 'u3', model: 'Gemini Helium (XHigh)', timestampMs: 1000, billedAt: 1000, inputTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 1_000_000 },
+    { id: 'u4', model: 'Gemini Hydrogen (High)', timestampMs: 1000, billedAt: 1000, inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 0 },
+    { id: 'u5', model: 'Orchestrator (Helium)', timestampMs: 1000, billedAt: 1000, inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 0 }
+  ];
+  const unversionedSum = summarizeWindow(unversionedEvents, 0, 2000, defaultRates, { pricingMode: 'standard' });
+  assert.equal(unversionedSum.unpricedRequests, 0);
+  // 3 + 4 + (1.5 + 0.075 + 7.5) + 1.5 + 1.5 = 19.075
+  assert.ok(Math.abs(unversionedSum.costUsd - 19.075) < 1e-9);
 });
 
 test('parseCliArgs supports refresh-cycle, official reset, install-plugin, and AGY_COST_DEFAULT_SOURCE', () => {

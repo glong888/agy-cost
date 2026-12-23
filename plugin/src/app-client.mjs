@@ -231,7 +231,7 @@ function hydrateWorkbenchForm(wb, { force = false } = {}) {
   }
 }
 
-const app = new App({ name: 'Agy Cost', version: '1.3.0' }, {});
+const app = new App({ name: 'Agy Cost', version: '1.4.0' }, {});
 
 app.ontoolinput = () => {
   if (!state.data) {
@@ -835,6 +835,27 @@ function renderSourcesTable(sources, cnyRate) {
   `;
 }
 
+function renderSyncDetails(s) {
+  const c = s.collection;
+  if (!c) return '<p class="wb-meta">等待新版采集结果</p>';
+  const labels = { 'agy-cli-usage': '官方 CLI', 'agy-cli-statusline': 'CLI 状态栏', 'powertools-accounts': 'PowerTools 账号',
+    'powertools-snapshots': 'PowerTools 快照', 'powertools-quota-samples': 'PowerTools 采样' };
+  const reasons = { unavailable: '未采集到额度', expired: '本地快照已过期', 'not-returned': '官方未返回该窗口',
+    invalid: '缺少有效比例或重置时间', ambiguous: '请确认当前 PowerTools 账号' };
+  const results = { active: '已生效', unchanged: '未变化', ignored: '网站未采用', archived: '仅归档', unknown: '网站未逐项确认' };
+  const lines = ['5h', 'weekly'].map(kind => {
+    const w = s.windows?.find(item => item.windowKind === kind);
+    const detail = w ? `${w.remainingPercent}% · ${labels[w.source]} · ${fmtShortTime(Date.parse(w.observedAt))} 采集 · ${Date.parse(w.resetAt) <= Date.now() ? '已过重置时间' : results[w.status]}`
+      : reasons[c[kind]] || '等待确认';
+    return `<div class="wb-meta"><strong>${kind === '5h' ? '5 小时' : '周额度'}</strong><span>${esc(detail)}</span></div>`;
+  });
+  const notes = [c.usage === 'partial' && '用量读取不完整，网站保留上次统计', c.usage === 'empty' && '未发现可上报的本机用量',
+    c.cli === 'failed' && '官方查询失败，请检查 agy 登录状态和网络', c.cli === 'unavailable' && '未找到 agy，可安装官方 CLI 1.5.22+ 并登录',
+    s.legacyServer && '请升级网站以支持采样时间和逐窗口确认', s.legacyPending && '同站旧任务等待额度验证',
+    s.autoSync && s.pluginTimerActive && s.nextSyncAtMs && `预计下次上报 ${fmtShortTime(s.nextSyncAtMs)}`];
+  return lines.join('') + notes.filter(Boolean).map(n => `<p class="wb-meta">${esc(n)}</p>`).join('');
+}
+
 function renderWorkbenchSyncCard(wb) {
   const s = wb || {
     configured: false,
@@ -870,16 +891,24 @@ function renderWorkbenchSyncCard(wb) {
       dotCls = 'warn';
       statusBadge = '离线待补传';
       badgeCls = 'pill-warn';
+    } else if (!s.lastUploadedAtMs || !s.pluginTimerActive || Date.now() - s.lastUploadedAtMs > 2 * s.intervalSec * 1000) {
+      dotCls = 'warn';
+      statusBadge = s.lastUploadedAtMs ? '请检查后台上报' : '等待首次上报';
+      badgeCls = 'pill-warn';
+    } else if (s.collection?.usage === 'partial' || !s.windows?.some(w => ['active', 'unchanged'].includes(w.status) && Date.parse(w.resetAt) > Date.now())) {
+      dotCls = 'warn';
+      statusBadge = '网站已连接 · 请检查采集结果';
+      badgeCls = 'pill-warn';
     } else {
       dotCls = 'ok';
-      statusBadge = '插件后台每 5 分钟静默同步';
+      statusBadge = s.syncing ? '正在采集' : '网站已连接';
       badgeCls = 'pill-ok';
     }
   }
 
   const intervalMin = Math.max(1, Math.round((s.intervalSec || 300) / 60));
   const lastSyncText = s.lastUploadedAtMs
-    ? `最近同步 ${fmtShortTime(s.lastUploadedAtMs)}${s.lastBucketsStored != null ? `（${s.lastBucketsStored} 桶 / ${s.lastQuotaUpdated ?? 0} 项额度）` : ''}`
+    ? `最近上报 ${fmtShortTime(s.lastUploadedAtMs)}${s.lastBucketsStored != null ? `（写入 ${s.lastBucketsStored} 桶，更新 ${s.lastQuotaUpdated ?? 0} 项额度）` : ''}`
     : '等待首次同步';
   const sourceLabel = s.source === 'desktop' ? '仅桌面端' : s.source === 'cli' ? '仅 CLI' : '桌面端+CLI';
 
@@ -895,7 +924,7 @@ function renderWorkbenchSyncCard(wb) {
         <div class="wb-actions-right">
           ${s.configured ? `
             <button type="button" class="btn btn-sm btn-primary" id="btn-wb-sync-now" ${state.wbBusy ? 'disabled' : ''}>
-              ${state.wbBusy ? '同步中...' : '立即同步'}
+              ${state.wbBusy ? '同步中...' : '采集并同步'}
             </button>
             <button type="button" class="btn btn-sm" id="btn-wb-toggle-form" ${state.wbBusy ? 'disabled' : ''}>
               ${state.wbFormOpen ? '收起配置' : '配置 / 更换密钥'}
@@ -912,7 +941,7 @@ function renderWorkbenchSyncCard(wb) {
           <span>密钥：<span class="mono">${esc(s.tokenMasked || '-')}</span></span>
           <span>${esc(lastSyncText)}</span>
         </div>
-        ${s.lastQuotaUpdated === 0 && s.lastStatus === 'ok' ? '<p class="wb-meta">最近一次同步未更新额度。请确认 Powertools 或 CLI 状态栏已有近期的 Gemini 额度快照，再点「立即同步」。</p>' : ''}
+        ${renderSyncDetails(s)}
       ` : `
         <div class="wb-meta">
           <span>在网页端「账户与用量 → Gemini 额度」生成个人上传密钥（<code>aiw_sq_...</code>）粘贴到下方即可，全程在插件进程内每 ${intervalMin} 分钟零黑框静默上报，关闭 Antigravity 无新用量，下次打开自动补传最近 8 天。</span>
@@ -959,7 +988,7 @@ function renderWorkbenchSyncCard(wb) {
             <div class="wb-actions-left">
               <label class="wb-check">
                 <input type="checkbox" id="check-wb-autosync" ${state.wbAutoSync ? 'checked' : ''} />
-                <span>开启插件后台每 ${intervalMin} 分钟零弹窗自动上报</span>
+                <span>开启每 ${intervalMin} 分钟自动上报（含新版系统任务）</span>
               </label>
             </div>
             <div class="wb-actions-right">
@@ -975,7 +1004,7 @@ function renderWorkbenchSyncCard(wb) {
             </div>
           </div>
           <div class="muted xs">
-            上报每 15 分钟的用量与等效花费。读取到近期的 Powertools 或 CLI 状态栏额度快照时，会一起上报剩余百分比和重置时间。Windows 使用系统 DPAPI 保存上传密钥。
+            请确认所选来源使用同一套餐。CLI 或双端模式优先通过 agy usage --json 查询，需登录 agy 1.5.22+。仅桌面端使用 PowerTools 快照。缺少额度时仍可同步本机用量。Windows 使用 DPAPI 保存上传密钥。
           </div>
         </div>
       ` : ''}
@@ -1783,6 +1812,25 @@ function bindSessionFilterOnly() {
 render();
 
 await app.connect();
+let readingStatus = false;
+async function refreshSyncStatus() {
+  const previous = state.data?.workbenchSync;
+  const editing = () => state.wbBusy || state.wbFormOpen || state.inFlight || document.hidden ||
+    document.activeElement?.matches('input, textarea, select, [contenteditable]');
+  if (readingStatus || !previous?.configured || editing()) return;
+  readingStatus = true;
+  try {
+    const res = await app.callServerTool({ name: 'get_workbench_sync_status', arguments: {} });
+    const next = res?.structuredContent?.status;
+    if (!next || state.data?.workbenchSync !== previous || editing()) return;
+    state.data.workbenchSync = next;
+    if (previous.lastUploadedAtMs !== next.lastUploadedAtMs) state.wbFeedback = '';
+    render();
+  } catch { /* A later visible tick retries after host reconnection. */ }
+  finally { readingStatus = false; }
+}
+document.addEventListener('visibilitychange', refreshSyncStatus);
+setInterval(refreshSyncStatus, 60_000);
 const ctx = app.getHostContext();
 if (ctx?.theme) applyDocumentTheme(ctx.theme);
 if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
