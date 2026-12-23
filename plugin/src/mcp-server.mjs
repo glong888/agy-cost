@@ -46,7 +46,7 @@ const DATA_DIR = resolveDataDir();
 const bgSync = createPluginBackgroundSyncLoop();
 
 const server = new McpServer(
-  { name: 'agy-cost_tracker', version: '1.4.0' },
+  { name: 'agy-cost_tracker', version: '1.4.1' },
   { capabilities: { tools: {}, resources: {} } }
 );
 

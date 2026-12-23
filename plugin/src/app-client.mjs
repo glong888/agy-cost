@@ -231,7 +231,7 @@ function hydrateWorkbenchForm(wb, { force = false } = {}) {
   }
 }
 
-const app = new App({ name: 'Agy Cost', version: '1.4.0' }, {});
+const app = new App({ name: 'Agy Cost', version: '1.4.1' }, {});
 
 app.ontoolinput = () => {
   if (!state.data) {
