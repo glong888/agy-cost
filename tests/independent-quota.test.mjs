@@ -71,7 +71,7 @@ test('official CLI works without PowerTools and a weekly-only response cannot re
     assert.equal(bin, process.execPath);
     assert.deepEqual(args, ['usage', '--json']);
     assert.equal(options.windowsHide, true);
-    assert.ok(options.timeout > 0);
+    assert.ok(options.timeout >= 30_000);
     return response([week, { ...week, id: 'gemini-daily', window: 'daily' }]);
   };
   const { report } = await prepareUploadReport({ ...opts, run });
